@@ -557,7 +557,7 @@ export function Marketing({ section, audience, draft }) {
                   </p>
                 </div>
                 {c.cancelled ? (
-                  "Cancelled"
+                  <small>Cancelled</small>
                 ) : c.queued ? (
                   <div className="row">
                     <Button

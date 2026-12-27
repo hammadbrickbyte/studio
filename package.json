@@ -14,8 +14,11 @@
     "prebuild": "node server/sync.js --ensure",
     "pretest": "node server/sync.js --ensure",
     "prestart": "node server/sync.js --check",
-    "check": "prettier --check server src test",
-    "test:browser": "node scripts/browser.mjs"
+    "check": "prettier --check server src test scripts",
+    "test:browser": "node scripts/browser.mjs && node scripts/consent.mjs",
+    "snapshot": "node scripts/snapshot.mjs",
+    "transfer": "node --env-file-if-exists=.env scripts/transfer.mjs",
+    "pretransfer": "node server/sync.js --check"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^6.0.1",

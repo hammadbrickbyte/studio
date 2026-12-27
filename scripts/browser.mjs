@@ -114,6 +114,64 @@ try {
     "new",
   ])
     await go(route, "main h1");
+  await go("new", "main h2");
+  await tab.getByRole("combobox", { name: "Language" }).selectOption("fr");
+  await tab
+    .getByLabel("Page title", { exact: true })
+    .fill("Équipe & stratégie");
+  await click("Continue to editor");
+  await tab.locator(".tiptap").fill("Un aperçu local.");
+  await click("Save draft");
+  await tab.waitForURL(/#page\?path=%2Ffr%2Fequipe-strategie/);
+  await tab.locator(".inspector").waitFor();
+  assert.equal(await tab.locator(".tiptap").innerText(), "Un aperçu local.");
+  await click("SEO");
+  await click("Check SEO & links");
+  await tab.getByText(/JSON-LD parsed/).waitFor();
+  await click("Content");
+  await click("Archive");
+  await click("Confirm");
+  await tab.getByRole("button", { name: "Restore page" }).waitFor();
+  await go("editor?id=new", ".tiptap");
+  await tab.getByLabel("Draft title").fill("Reusable email");
+  await tab.locator(".tiptap").fill("Email text for testing.");
+  await click("Save draft");
+  await tab.waitForURL(/#editor\?id=\d+$/);
+  await tab.getByText("Use in campaign").click();
+  await tab.getByLabel("Subject", { exact: true }).fill("Inbox test");
+  const date = new Date(Date.now() + 3600000);
+  await tab
+    .locator('[type="datetime-local"]')
+    .fill(
+      new Date(+date - date.getTimezoneOffset() * 60000)
+        .toISOString()
+        .slice(0, 16),
+    );
+  await click("Review audience");
+  await click("Schedule test");
+  await tab.getByText("Inbox test", { exact: true }).waitFor();
+  await click("Pause");
+  await click("Resume");
+  await click("Cancel");
+  await click("Confirm");
+  await tab.getByText("Cancelled", { exact: true }).waitFor();
+  await go("sync", "main h1");
+  await tab.setViewportSize({ width: 360, height: 800 });
+  for (const route of [
+    "sync",
+    "editor?id=1",
+    "reports",
+    "clarity",
+    "mcp",
+    "integrations",
+    "campaigns",
+    "audience",
+    "activity",
+    "automations",
+    "templates",
+    "new",
+  ])
+    await go(route, "main h1");
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

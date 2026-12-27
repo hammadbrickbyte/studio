@@ -551,7 +551,7 @@ function New({ start }) {
       <label>
         {label}
         {options ? (
-          <select {...props}>
+          <select aria-label={label} {...props}>
             {options.map(([k, v]) => (
               <option key={k} value={k}>
                 {v}
@@ -559,7 +559,7 @@ function New({ start }) {
             ))}
           </select>
         ) : (
-          <input {...props} />
+          <input aria-label={label} {...props} />
         )}
       </label>
     );
