@@ -119,3 +119,38 @@ test("Google fixtures, independent errors, cache, missing scope, manual fallback
   assert.doesNotMatch(result.html, /script|bad/);
   await assert.rejects(generate(s, input), /budget/);
 });
+test("Production safeguards, report dates, zero-safe samples and request cost limits", async (t) => {
+  assert.throws(
+    () => createStore({ NODE_ENV: "production", MEMORY: true }),
+    /ADMIN_PASSWORD/,
+  );
+  const demo = createStore({ MEMORY: true });
+  t.after(() => demo.db.close());
+  const data = await report(demo, 90, { end: "2026-01-01" });
+  assert.equal(data.points.at(-1).date, "2026-01-01");
+  assert.ok(data.points.every((p) => p.sessions >= 0));
+  assert.equal(
+    data.points.slice(90).reduce((a, p) => a + p.sessions, 0),
+    data.sources.reduce((a, r) => a + r.value, 0),
+  );
+  const s = createStore({
+    MEMORY: true,
+    ADMIN_PASSWORD: token(),
+    APP_SECRET: token(),
+    OPENAI_API_KEY: token(),
+    OPENAI_MODEL: "fixture",
+    AI_DAILY_USD: "0.00001",
+    AI_INPUT_USD_PER_MILLION: "1",
+    AI_OUTPUT_USD_PER_MILLION: "1",
+    GOOGLE_CLIENT_SECRET: token(),
+  });
+  t.after(() => s.db.close());
+  await assert.rejects(
+    generate(s, { instruction: "Edit", text: s.config.GOOGLE_CLIENT_SECRET }),
+    /secrets/,
+  );
+  await assert.rejects(
+    generate(s, { instruction: "Edit", text: "Review" }),
+    /cost limit/,
+  );
+});

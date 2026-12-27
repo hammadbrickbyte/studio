@@ -103,7 +103,7 @@ test("API isolation, schedules, optimistic writes, translations and persistence"
     200,
   );
   ctx.s.run("UPDATE jobs SET due=0");
-  site.tick();
+  await site.tick();
   assert.match(await (await get(path)).text(), /Привет/);
   assert.match(await (await get("/sitemap.xml")).text(), /ru\/primer/);
   ctx.close();
@@ -230,5 +230,84 @@ test("Only catalogued website images can be transformed and referenced", async (
       ...saved,
       sections: [{ kind: "Image", text: "Unsafe", url: "/other.svg" }],
     }),
+  );
+});
+test("Localized edits preserve SEO, booking, private login, templates and media across all page families", async (t) => {
+  const ctx = await launch({ MEMORY: true });
+  t.after(() => ctx.close());
+  const { site, api, get } = ctx;
+  for (const lang of ["en", "fr", "de", "it", "nl", "ru"]) {
+    const prefix = lang === "en" ? "" : "/" + lang;
+    const slugs = [
+      "",
+      "/services/seo",
+      "/contact",
+      "/pricing",
+      "/privacy",
+      "/insights/seo/technical-seo-checklist",
+      "/work/aussie-bucket-list",
+    ];
+    for (const slug of slugs) {
+      const path = prefix + slug || "/";
+      assert.ok(Object.hasOwn(pages, path), path);
+      const doc = site.read(path),
+        initial = render(path);
+      const i = doc.labels.indexOf("h1");
+      assert.ok(i >= 0, path);
+      doc.fields[i] += " – Édition & проверка <script>stop()</script>";
+      const saved = site.save(doc);
+      if (saved.reference)
+        assert.equal(
+          (
+            await api("approve", {
+              path,
+              version: saved.version,
+              stamp: saved.reference.stamp,
+            })
+          ).status,
+          200,
+        );
+      site.publish(path, saved.version);
+      const html = await (await get(path)).text();
+      assert.match(html, /Édition &amp; проверка &lt;script&gt;/);
+      assert.doesNotMatch(html, /<script>stop/);
+      assert.ok(
+        html.includes(
+          'rel="canonical" href="https://aureliumstudio.com' + path + '"',
+        ),
+      );
+      assert.equal(
+        html.match(/rel="alternate"/g)?.length,
+        initial.match(/rel="alternate"/g)?.length,
+      );
+      assert.equal(
+        html.match(/<form\b/g)?.length,
+        initial.match(/<form\b/g)?.length,
+      );
+      for (const url of [
+        "https://auth.aureliumstudio.com/internal/login",
+        "https://cal.com/aureliumstudio/30min",
+      ])
+        if (initial.includes(url)) assert.ok(html.includes(url));
+      JSON.parse(
+        html.match(/<script type="application\/ld\+json">(.+?)<\/script>/)[1],
+      );
+    }
+  }
+  const web = "http://127.0.0.1:" + site.server.address().port;
+  const part = await fetch(web + "/assets/trailer.mp4", {
+    headers: { range: "bytes=0-63" },
+  });
+  assert.equal(part.status, 206);
+  assert.equal((await part.arrayBuffer()).byteLength, 64);
+  const form = await fetch(web + "/api/contact", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: "{}",
+  });
+  assert.equal(form.status, 422);
+  assert.equal(
+    (await fetch(web + "/journal", { redirect: "manual" })).status,
+    301,
   );
 });

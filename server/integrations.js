@@ -129,12 +129,15 @@ const queries = [
 function sample(days, day) {
   const points = Array.from({ length: days * 2 }, (_, i) => {
     const x = i - days;
-    const sessions = Math.round(
-      950 +
-        8 * x +
-        138 * Math.sin(x * 1.35) +
-        66 * Math.cos(x * 2.1) +
-        132 * Math.sin(x * 0.54),
+    const sessions = Math.max(
+      1,
+      Math.round(
+        950 +
+          8 * x +
+          138 * Math.sin(x * 1.35) +
+          66 * Math.cos(x * 2.1) +
+          132 * Math.sin(x * 0.54),
+      ),
     );
     return {
       date: day(days - x),
@@ -425,8 +428,19 @@ export async function generate(s, input, signal) {
       s.config.ADMIN_PASSWORD,
       s.config.OPENAI_API_KEY,
       s.config.APP_SECRET,
+      s.config.GOOGLE_CLIENT_SECRET,
+      s.config.RESEND_API_KEY,
+      s.config.RESEND_WEBHOOK_SECRET,
+      s.config.CLARITY_API_TOKEN,
+      s.config.ENQUIRY_WEBHOOK,
     ].some((k) => k && (text + instruction).includes(k)),
     "Remove secrets before requesting AI edits.",
+  );
+  check(
+    !/(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|\bBearer [a-z0-9._~-]{12,}|\bsk-[a-z0-9_-]{15,})/i.test(
+      instruction + " " + text,
+    ),
+    "Remove credentials before requesting AI edits.",
   );
   const budgetKey = new Date().toISOString().slice(0, 10);
   const used = s.get("ai-budget", budgetKey) || 0;
@@ -435,6 +449,26 @@ export async function generate(s, input, signal) {
     "Daily AI request budget reached",
     429,
   );
+  if (s.config.AI_DAILY_USD) {
+    const ceiling = +s.config.AI_DAILY_USD;
+    const input = +s.config.AI_INPUT_USD_PER_MILLION,
+      output = +s.config.AI_OUTPUT_USD_PER_MILLION;
+    check(
+      [ceiling, input, output].every((n) => Number.isFinite(n) && n > 0),
+      "Configure model rates and daily budget.",
+      409,
+    );
+    const reserved = s.get("ai-cost", budgetKey) || 0;
+    // Reserve conservatively using UTF-8 bytes plus instruction overhead.
+    const allowance =
+      ((Buffer.byteLength(JSON.stringify({ instruction, draft: text })) +
+        1024) *
+        input +
+        2000 * output) /
+      1e6;
+    check(reserved + allowance <= ceiling, "Daily AI cost limit reached", 429);
+    s.put("ai-cost", budgetKey, reserved + allowance, 172800000);
+  }
   s.put("ai-budget", budgetKey, used + 1, 172800000);
   const data = await request(
     "https://api.openai.com/v1/responses",
@@ -475,7 +509,21 @@ export async function clarity(s) {
     s,
     "clarity:" + hash(s.config.CLARITY_API_TOKEN || "demo"),
     4 * 3600000,
-    async () => ({ items: await exportInsights(s) }),
+    async () => {
+      if (!s.demo && s.config.CLARITY_API_TOKEN) {
+        const key = hash(s.config.CLARITY_API_TOKEN);
+        const times = (s.get("clarity-attempts", key) || []).filter(
+          (t) => Date.now() - t < 86400000,
+        );
+        check(
+          times.length < 9,
+          "Clarity export limit reached. Try again tomorrow.",
+          429,
+        );
+        s.put("clarity-attempts", key, [...times, Date.now()], 86400000);
+      }
+      return { items: await exportInsights(s) };
+    },
   );
 }
 async function exportInsights(s) {

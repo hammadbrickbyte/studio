@@ -566,18 +566,57 @@ export function pageService(s) {
       return read(path);
     });
   }
-  function tick() {
+  async function verifyRoute(path, version) {
+    if (server.listening) {
+      const address = server.address();
+      const host =
+        address.address === "0.0.0.0" ? "127.0.0.1" : address.address;
+      const response = await fetch(
+        "http://" +
+          (host.includes(":") ? "[" + host + "]" : host) +
+          ":" +
+          address.port +
+          path,
+        { signal: AbortSignal.timeout(5000) },
+      );
+      check(
+        response.ok &&
+          response.headers.get("x-studio-release") === String(version) &&
+          (await response.text()).includes(
+            'rel="canonical" href="' + origin + path + '"',
+          ),
+        "Published snapshot saved but HTTP verification failed. Check website health.",
+        502,
+      );
+    }
+  }
+  async function tick() {
     for (const job of all(
       "SELECT * FROM jobs WHERE state='Scheduled' AND due<=? ORDER BY due LIMIT 5",
       Date.now(),
     )) {
+      // A previous route check may have yielded to a cancellation or reschedule.
+      if (
+        !one(
+          "SELECT 1 FROM jobs WHERE path=? AND state='Scheduled' AND version=? AND due=?",
+          job.path,
+          job.version,
+          job.due,
+        )
+      )
+        continue;
       try {
         publish(job.path, job.version);
+        await verifyRoute(job.path, job.version);
       } catch (e) {
         run(
-          "UPDATE jobs SET state='Failed',reason=? WHERE path=?",
-          e.public ? e.message : "Review this release and retry.",
+          "INSERT INTO jobs(path,version,due,state,reason) VALUES(?,?,?,'Failed',?) ON CONFLICT(path) DO UPDATE SET state='Failed',reason=excluded.reason WHERE jobs.version=excluded.version",
           job.path,
+          job.version,
+          job.due,
+          e.public
+            ? e.message
+            : "Verify website health and check the published version.",
         );
         s.audit("release.failed", job.path);
       }
@@ -745,27 +784,7 @@ export function pageService(s) {
         );
         if (action === "publish") {
           publish(path, version);
-          if (server.listening) {
-            const address = server.address();
-            const host =
-              address.address === "0.0.0.0" ? "127.0.0.1" : address.address;
-            const response = await fetch(
-              "http://" +
-                (host.includes(":") ? "[" + host + "]" : host) +
-                ":" +
-                address.port +
-                path,
-              { signal: AbortSignal.timeout(5000) },
-            );
-            check(
-              response.ok &&
-                (await response.text()).includes(
-                  'rel="canonical" href="' + origin + path + '"',
-                ),
-              "Published snapshot saved but HTTP verification failed. Check website health.",
-              502,
-            );
-          }
+          await verifyRoute(path, version);
         } else
           s.transaction(() => {
             if (action === "approve") {
@@ -876,7 +895,8 @@ export function pageService(s) {
       });
       return res.end();
     }
-    const live = one("SELECT html FROM releases WHERE path=?", path);
+    const live = one("SELECT id,html FROM releases WHERE path=?", path);
+    if (live) res.setHeader("X-Studio-Release", String(live.id));
     if (!live && !own(path)) return original.emit("request", req, res);
     if (s.config.PUBLIC_SITE !== "1") res.setHeader("X-Robots-Tag", "noindex");
     const allow = id ? " https://*.clarity.ms https://c.bing.com" : "";

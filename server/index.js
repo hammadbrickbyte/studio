@@ -180,9 +180,9 @@ if (import.meta.main) {
     process.env.DATA_DIRECTORY ||=
       (process.env.STUDIO_DATA || "data") + "/enquiries";
   const { app, s, site, email } = create(process.env);
-  setInterval(() => {
+  setInterval(async () => {
     try {
-      site.tick();
+      await site.tick();
     } catch {
       console.error(JSON.stringify({ event: "release.worker.failed" }));
     }
