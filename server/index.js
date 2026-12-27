@@ -37,7 +37,14 @@ export function create(env) {
   app.get("/readyz", (_, res) =>
     res.sendStatus(site.sync.index.size && one("SELECT 1") ? 200 : 503),
   );
-  app.use(express.json({ limit: "2mb" }));
+  app.use(
+    express.json({
+      limit: "2mb",
+      verify: (req, res, buf) => {
+        if (req.path === "/webhooks/resend") req.rawBody = buf;
+      },
+    }),
+  );
   email.mount(app);
   app.use("/api", (req, res, next) => {
     res.set("Cache-Control", "no-store");

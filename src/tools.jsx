@@ -281,209 +281,453 @@ export function Clarity({ status }) {
     </>
   );
 }
-export function Marketing({ audience, draft, status }) {
-  const [data, reload, error] = useData("mail");
-  const [drafts] = useData("drafts");
-  const [open, toggle] = useState(!!draft),
-    [email, set] = useState(""),
-    [consent, agree] = useState(false),
-    [id, pick] = useState(draft || ""),
-    [subject, title] = useState(""),
-    [due, when] = useState("");
-  const [copy] = useData(id ? "drafts/" + id : null);
-  const active = data?.contacts.filter((c) => c.active).length;
-  async function save() {
-    if (audience) {
-      await api("contact", { email, consent });
-      set("");
-      agree(false);
-    } else {
-      const time = new Date(due).getTime();
-      if (!(time > Date.now())) throw Error("Choose a time in the future");
-      if (
-        !(await confirmAction(
-          "Schedule for " + active + " subscribed contacts?",
-        ))
-      )
-        return;
-      await api("campaign", { draft: +id, due: time, subject });
-      pick("");
-      title("");
-      when("");
-    }
-    toggle(false);
-    reload();
-    notify(audience ? "Contact added" : "Campaign scheduled");
-  }
-  if (!data) return <Empty>{error}</Empty>;
+function Automations({ data, reload, drafts }) {
+  const [f, set] = useState(data.automation);
+  const change = (patch) => set({ ...f, ...patch });
   return (
     <>
       <Heading
-        title={audience ? "Audience" : "Campaigns"}
-        sub={active + " subscribed contacts"}
+        title="Automations"
+        sub="Only new verified opt-ins enter the sequence."
+      />
+      <div className="box pad stack limited">
+        <h2>
+          Welcome and follow-up · {data.automation.enabled ? "On" : "Off"}
+        </h2>
+        <p>
+          Draft titles become subject lines. Saving takes a snapshot of both
+          messages. Unsubscribes, complaints and bounces stop pending messages.
+          Switching off cancels queued steps.
+        </p>
+        {["welcome", "follow"].map((k) => (
+          <label key={k}>
+            {k === "welcome" ? "Welcome email" : "Follow-up email"}
+            <select
+              value={f[k] || ""}
+              onChange={(e) => change({ [k]: +e.target.value })}
+            >
+              <option value="">Choose a template</option>
+              {drafts?.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.title}
+                </option>
+              ))}
+            </select>
+          </label>
+        ))}
+        <label>
+          Delay in hours
+          <input
+            type="number"
+            min="1"
+            max="720"
+            value={f.hours}
+            onChange={(e) => change({ hours: +e.target.value })}
+          />
+        </label>
+        <label className="row">
+          <input
+            type="checkbox"
+            checked={f.test}
+            disabled={!data.enabled}
+            onChange={(e) => change({ test: e.target.checked })}
+          />
+          Test sink only
+        </label>
+        <label className="row">
+          <input
+            type="checkbox"
+            checked={f.enabled}
+            onChange={(e) => change({ enabled: e.target.checked })}
+          />
+          Enable sequence
+        </label>
+        <Button
+          primary
+          disabled={!f.welcome || !f.follow}
+          action={async () => {
+            if (
+              !(await confirmAction(
+                f.enabled
+                  ? (f.test ? "Simulate" : "Send live") +
+                      " a welcome message to each future opt-in and follow up after " +
+                      f.hours +
+                      " hours?"
+                  : "Disable the sequence and cancel pending steps?",
+              ))
+            )
+              return;
+            await api("automation", { ...f, confirm: true });
+            reload();
+            notify("Sequence saved");
+          }}
+        >
+          Save automation
+        </Button>
+      </div>
+    </>
+  );
+}
+export function Marketing({ section, audience, draft }) {
+  const [data, reload, error] = useData("mail"),
+    [drafts] = useData("drafts");
+  const blank = {
+    emails: "",
+    source: "",
+    evidence: "",
+    consent: false,
+    draft: +draft || 0,
+    subject: "",
+    preheader: "",
+    reply: "",
+    segment: "",
+    test: true,
+    due: "",
+  };
+  const [form, set] = useState(blank),
+    [open, toggle] = useState(!!draft),
+    [review, show] = useState(null),
+    [problem, fail] = useState("");
+  if (!data) return <Empty>{error}</Empty>;
+  if (section === "automations")
+    return <Automations data={data} drafts={drafts} reload={reload} />;
+  const activity = section === "activity",
+    active = data.contacts.filter((c) => c.active && c.evidence).length;
+  const change = (patch) => {
+    set({ ...form, ...patch });
+    show(null);
+    fail("");
+  };
+  const field = (k, label, type = "text") => (
+    <label>
+      {label}
+      <input
+        type={type}
+        value={form[k]}
+        onChange={(e) => change({ [k]: e.target.value })}
+      />
+    </label>
+  );
+  const save = async () => {
+    try {
+      const emails = form.emails.split(/[\s,;]+/).filter(Boolean),
+        due = new Date(form.due).getTime();
+      if (!review) {
+        if (!audience && !(due > Date.now()))
+          throw Error("Choose a future delivery time.");
+        show(
+          await api(
+            audience ? "contact" : "campaign/preview",
+            audience ? { ...form, emails, commit: false } : { ...form, due },
+          ),
+        );
+        return;
+      }
+      if (audience)
+        await api("contact", {
+          ...form,
+          emails,
+          commit: true,
+          count: review.included,
+        });
+      else
+        await api("campaign", {
+          key: review.key,
+          count: review.included,
+          confirm: true,
+        });
+      toggle(false);
+      change(blank);
+      reload();
+      notify(audience ? "Audience updated" : "Campaign scheduled");
+    } catch (e) {
+      fail(e.message);
+      show(null);
+    }
+  };
+  return (
+    <>
+      <Heading
+        title={activity ? "Activity" : audience ? "Audience" : "Campaigns"}
+        sub={
+          active +
+          " eligible contacts · " +
+          (data.enabled ? "Verified sender configured" : "Test delivery only")
+        }
       >
         <Button icon={RefreshCw} action={reload}>
           Refresh
         </Button>
-        <Button primary icon={Plus} action={() => toggle(true)}>
-          {audience ? "Add contact" : "New campaign"}
-        </Button>
+        {!activity && (
+          <Button icon={Plus} primary action={() => toggle(true)}>
+            {audience ? "Import contacts" : "New campaign"}
+          </Button>
+        )}
       </Heading>
-      {status.demo && (
+      {!data.enabled && (
         <p className="notice">
-          Email delivery is simulated. No messages leave this workspace.
+          Email stays in the local test sink. Simulated jobs never contact a
+          provider.
         </p>
       )}
-      {audience ? (
-        <section className="box">
-          {data.contacts.map((c) => (
-            <div className="pageRow" key={c.email}>
-              <div className="grow">
-                <b>{c.email}</b>
-                <small>Added {date(c.joined)}</small>
+      <section className="box">
+        {activity ? (
+          <>
+            {data.activity.map((a, i) => (
+              <div key={i} className="pageRow">
+                <div className="grow">
+                  <b>
+                    #{a.campaign} · {a.subject}
+                  </b>
+                  <small>
+                    {a.updated ? date(a.updated) : "Legacy"} · {a.attempts}{" "}
+                    attempts
+                  </small>
+                  {a.failure && (
+                    <p>
+                      {a.failure}
+                      {a.status === "queued" ? " · Retry " + date(a.retry) : ""}
+                    </p>
+                  )}
+                </div>
+                <span className="pill">{a.status}</span>
               </div>
-              {c.active ? (
-                <Button
-                  action={async () => {
-                    if (
-                      await confirmAction(
-                        "Unsubscribe this address from marketing emails?",
-                      )
-                    ) {
-                      await api("contact", { email: c.email }, "DELETE");
-                      reload();
-                    }
-                  }}
-                >
-                  Unsubscribe
-                </Button>
-              ) : (
-                <small>Unsubscribed</small>
-              )}
-            </div>
-          ))}
-          {!data.contacts.length && (
-            <Empty>
-              Add a contact with permission to receive marketing emails.
-            </Empty>
-          )}
-        </section>
-      ) : (
-        <section className="box">
-          {data.campaigns.map((c) => (
-            <div className="pageRow" key={c.id}>
-              <div className="grow">
-                <b>{c.subject}</b>
-                <small>
-                  {date(c.due)} · {c.sent} sent · {c.queued} queued ·{" "}
-                  {c.skipped} skipped · {c.failed} failed
-                </small>
+            ))}
+            {!data.activity.length && <Empty>No queued deliveries</Empty>}
+          </>
+        ) : audience ? (
+          <>
+            {data.contacts.map((c) => (
+              <div key={c.email} className="pageRow">
+                <div className="grow">
+                  <b>{c.email}</b>
+                  <small>
+                    {date(c.joined)} · {c.source || "Missing evidence"}
+                  </small>
+                  <p>{c.evidence}</p>
+                </div>
+                {c.active ? (
+                  <Button
+                    action={async () => {
+                      if (
+                        await confirmAction(
+                          "Unsubscribe this address and suppress pending mail?",
+                        )
+                      ) {
+                        await api("contact", { email: c.email }, "DELETE");
+                        reload();
+                      }
+                    }}
+                  >
+                    Unsubscribe
+                  </Button>
+                ) : (
+                  <small>Suppressed</small>
+                )}
               </div>
-              {c.cancelled ? (
-                <small>Cancelled</small>
-              ) : c.queued ? (
-                <Button
-                  action={async () => {
-                    if (await confirmAction("Cancel pending deliveries?")) {
-                      await api("campaign/" + c.id, null, "DELETE");
-                      reload();
-                    }
-                  }}
-                >
-                  Cancel
-                </Button>
-              ) : (
-                <span className="pill">Finished</span>
-              )}
-            </div>
-          ))}
-          {!data.campaigns.length && (
-            <Empty>
-              No campaigns yet. Write a draft in the AI editor, then schedule
-              delivery.
-            </Empty>
-          )}
-        </section>
-      )}
+            ))}
+            {!data.contacts.length && (
+              <Empty>Import subscribers with explicit opt-in evidence.</Empty>
+            )}
+          </>
+        ) : (
+          <>
+            {data.campaigns.map((c) => (
+              <div className="pageRow row" key={c.id}>
+                <div className="grow">
+                  <b>{c.subject}</b>
+                  <small>
+                    {date(c.due)} · {c.test ? "Test sink" : "Live"}{" "}
+                    {c.triggered ? "· Automation" : ""}
+                  </small>
+                  <p>
+                    {[
+                      "queued",
+                      "accepted",
+                      "delivered",
+                      "simulated",
+                      "failed",
+                      "suppressed",
+                      "bounced",
+                      "complained",
+                    ]
+                      .filter((k) => c[k])
+                      .map((k) => c[k] + " " + k)
+                      .join(" · ")}
+                  </p>
+                </div>
+                {c.cancelled ? (
+                  "Cancelled"
+                ) : c.queued ? (
+                  <div className="row">
+                    <Button
+                      action={async () => {
+                        await api("campaign/" + c.id, { pause: !c.paused });
+                        reload();
+                      }}
+                    >
+                      {c.paused ? "Resume" : "Pause"}
+                    </Button>
+                    <Button
+                      action={async () => {
+                        if (await confirmAction("Cancel queued deliveries?")) {
+                          await api("campaign/" + c.id, null, "DELETE");
+                          reload();
+                        }
+                      }}
+                    >
+                      Cancel
+                    </Button>
+                  </div>
+                ) : (
+                  <small>Processed</small>
+                )}
+              </div>
+            ))}
+            {!data.campaigns.length && (
+              <Empty>
+                Choose a saved template to schedule your first campaign.
+              </Empty>
+            )}
+          </>
+        )}
+      </section>
       {open && (
         <Modal
-          title={audience ? "Add contact" : "Schedule campaign"}
+          title={audience ? "Import subscribers" : "Schedule campaign"}
           close={() => toggle(false)}
         >
-          <div className="stack">
-            {audience ? (
-              <>
-                <label>
-                  Email address
-                  <input
-                    type="email"
-                    value={email}
-                    onChange={(e) => set(e.target.value)}
+          {audience ? (
+            <>
+              <label>
+                Email addresses · one per line, up to 1,000
+                <textarea
+                  rows={4}
+                  value={form.emails}
+                  onChange={(e) => change({ emails: e.target.value })}
+                />
+              </label>
+              {field("source", "Opt-in source / segment")}
+              {field("evidence", "Consent evidence and date")}
+              <label className="row">
+                <input
+                  type="checkbox"
+                  checked={form.consent}
+                  onChange={(e) => change({ consent: e.target.checked })}
+                />
+                I verified marketing opt-in for every address.
+              </label>
+              {data.automation.enabled && (
+                <p className="notice">
+                  New subscribers will enter the{" "}
+                  {data.automation.test ? "test" : "live"} welcome sequence.
+                </p>
+              )}
+            </>
+          ) : (
+            <>
+              <small>
+                From {data.sender} · {data.address}
+              </small>
+              <label>
+                Template
+                <select
+                  value={form.draft}
+                  onChange={(e) => change({ draft: +e.target.value })}
+                >
+                  <option value={0}>Select saved draft</option>
+                  {drafts?.map((d) => (
+                    <option value={d.id} key={d.id}>
+                      {d.title}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <a className="link" href="#editor?id=new">
+                Write a new draft
+              </a>
+              {field("subject", "Subject")}
+              {field("preheader", "Preheader")}
+              {field("reply", "Reply-to (optional)", "email")}
+              <label>
+                Segment
+                <select
+                  value={form.segment}
+                  onChange={(e) => change({ segment: e.target.value })}
+                >
+                  <option value="">All eligible subscribers</option>
+                  {[
+                    ...new Set(
+                      data.contacts.map((c) => c.source).filter(Boolean),
+                    ),
+                  ].map((k) => (
+                    <option key={k}>{k}</option>
+                  ))}
+                </select>
+              </label>
+              {field(
+                "due",
+                "Send time · " +
+                  Intl.DateTimeFormat().resolvedOptions().timeZone,
+                "datetime-local",
+              )}
+              <label className="row">
+                <input
+                  type="checkbox"
+                  checked={form.test}
+                  disabled={!data.enabled}
+                  onChange={(e) => change({ test: e.target.checked })}
+                />
+                Test sink only
+              </label>
+            </>
+          )}
+          {problem && (
+            <p role="alert" className="notice">
+              {problem}
+            </p>
+          )}
+          {review && (
+            <>
+              <b>
+                {review.included} included · {review.excluded} excluded
+              </b>
+              {review.html && (
+                <>
+                  <iframe
+                    title="Email preview"
+                    sandbox=""
+                    srcDoc={review.html}
+                    style={{ width: "100%", border: "1px solid #e3e7ef" }}
                   />
-                </label>
-                <label className="row">
-                  <input
-                    type="checkbox"
-                    checked={consent}
-                    onChange={(e) => agree(e.target.checked)}
-                  />
-                  This contact opted in to marketing emails.
-                </label>
-              </>
-            ) : (
-              <>
-                <label>
-                  Saved email
-                  <select value={id} onChange={(e) => pick(e.target.value)}>
-                    <option value="">Choose a draft</option>
-                    {drafts?.map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.title}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <a className="link" href="#editor?id=new">
-                  Write a new draft →
-                </a>
-                <label>
-                  Subject
-                  <input
-                    value={subject}
-                    onChange={(e) => title(e.target.value)}
-                  />
-                </label>
-                <label>
-                  Delivery time (
-                  {Intl.DateTimeFormat().resolvedOptions().timeZone})
-                  <input
-                    type="datetime-local"
-                    value={due}
-                    onChange={(e) => when(e.target.value)}
-                  />
-                </label>
-                {copy && (
-                  <div
-                    className="result"
-                    dangerouslySetInnerHTML={{ __html: copy.html }}
-                  />
-                )}
-              </>
-            )}
-            <Button
-              primary
-              action={save}
-              disabled={
-                audience
-                  ? !consent || !email
-                  : !subject || !due || !id || !active
-              }
-            >
-              {audience
-                ? "Add contact"
-                : "Schedule for " + active + " contacts"}
-            </Button>
-          </div>
+                  <details>
+                    <summary>Plain text</summary>
+                    <p style={{ whiteSpace: "pre-wrap" }}>{review.text}</p>
+                  </details>
+                  <p>
+                    {form.test ? "Simulate" : "Send live"} to {review.included}{" "}
+                    at {date(form.due)} ·{" "}
+                    {Intl.DateTimeFormat().resolvedOptions().timeZone}
+                  </p>
+                </>
+              )}
+            </>
+          )}
+          <Button
+            primary
+            action={save}
+            disabled={
+              review ? !review.included : audience ? !form.consent : !form.draft
+            }
+          >
+            {!review
+              ? "Review audience"
+              : audience
+                ? "Confirm import"
+                : form.test
+                  ? "Schedule test"
+                  : "Confirm live delivery"}
+          </Button>
         </Modal>
       )}
     </>
