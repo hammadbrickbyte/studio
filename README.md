@@ -1,10 +1,14 @@
 # Aurelium Studio
 
-Studio edits the [Aurelium website](https://github.com/hammadbrickbyte/aurelium) from a separate owner workspace. This is a local, pre-launch build. A publication changes only the integrated website process. A separately hosted website cannot see this database.
+Studio edits the [Aurelium website](https://github.com/hammadbrickbyte/aurelium) from a separate owner workspace. The full Node workspace is a pre-launch build. A separate private browser edition is available for review. A publication changes only the integrated website process. A separately hosted website cannot see this database.
 
 ![Overview with sample data](docs/screens/overview.jpg)
 
 [Page index](docs/screens/pages.jpg) · [Page editor](docs/screens/editor.jpg) · [Mobile navigation](docs/screens/navigation.jpg) · [Phone editor](docs/screens/phone.jpg) · [Website preview](docs/screens/preview.jpg)
+
+## Review the workspace
+
+See the [brief and verification map](docs/REQUIREMENTS.md) for coverage, provider boundaries and browser storage. The optional `npm run build:review` command creates an owner-only static preview bundle in review-dist. Its simulated releases and test emails stay in the current browser. To retain work, use **Export for Studio** on a saved draft or in page History.
 
 ## Run on a workstation
 
