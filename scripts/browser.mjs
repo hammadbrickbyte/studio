@@ -127,7 +127,7 @@ try {
   assert.equal(await tab.locator(".tiptap").innerText(), "Un aperçu local.");
   await click("SEO");
   await click("Check SEO & links");
-  await tab.getByText(/JSON-LD parsed/).waitFor();
+  await tab.getByText(/JSON-LD · WebPage/).waitFor();
   await click("Content");
   await click("Archive");
   await click("Confirm");

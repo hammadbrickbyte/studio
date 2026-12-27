@@ -330,7 +330,15 @@ function App() {
         }}
       />
     );
-  if (!status) return <Empty>{error}</Empty>;
+  if (!status)
+    return error ? (
+      <div className="empty">
+        <p role="alert">{error}</p>
+        <button onClick={reload}>Try again</button>
+      </div>
+    ) : (
+      <Empty />
+    );
   const [key, query] = hash.slice(1).split("?");
   const section = key?.split("/")[0] || "overview";
   const active = ["new", "page"].includes(section) ? "pages" : section;
@@ -414,9 +422,26 @@ function App() {
             <Users size={16} />
           </div>
           <div className="grow">
-            <b>{status.demo ? "Local demo" : "Owner"}</b>
+            <b>
+              {status.review
+                ? "Browser storage"
+                : status.demo
+                  ? "Local demo"
+                  : "Owner"}
+            </b>
             <small>Aurelium Studio</small>
           </div>
+          {status.review && (
+            <a
+              href="/signout-with-chatgpt?return_to=/"
+              target="_top"
+              className="bare"
+              title="Sign out"
+              aria-label="Sign out"
+            >
+              <LogOut size={16} />
+            </a>
+          )}
           {!status.demo && (
             <Button
               aria-label="Sign out"
@@ -448,7 +473,7 @@ function App() {
           {status.demo ? (
             <a className="demo" href="#integrations">
               <span />
-              Demo mode
+              {status.review ? "Private preview" : "Demo mode"}
             </a>
           ) : (
             <b className="pill">{status.environment}</b>

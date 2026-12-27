@@ -27,6 +27,13 @@ export function notify(message, error = false) {
   );
 }
 export async function api(path, data, method = data ? "POST" : "GET", signal) {
+  if (import.meta.env.MODE === "review")
+    return (await import("../review/api.js")).requestLocal(
+      path,
+      data,
+      method,
+      signal,
+    );
   const res = await fetch("/api/" + path, {
     signal,
     method,
@@ -156,7 +163,17 @@ export const date = (t) =>
     timeStyle: "short",
   });
 export function Empty({ children }) {
-  return <p className="empty">{children || "Loading…"}</p>;
+  return children ? (
+    <p role="status" className="empty">
+      {children}
+    </p>
+  ) : (
+    <div className="skeleton" role="status" aria-label="Loading">
+      <i />
+      <i />
+      <i />
+    </div>
+  );
 }
 export const languages = {
   en: "English",

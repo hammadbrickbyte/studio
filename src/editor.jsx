@@ -1,3 +1,4 @@
+import { align } from "./alignment.js";
 import React, { useState, useEffect } from "react";
 import { useEditor, EditorContent, useEditorState } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
@@ -450,6 +451,7 @@ export function Writing({ id, status }) {
               >
                 Duplicate
               </Button>
+              <ExportCopy type="draft" data={data} />
               <a className="btn" href={"#campaigns?draft=" + id}>
                 <Mail />
                 Use in campaign
@@ -809,6 +811,44 @@ function Sections({ items, set }) {
     </section>
   );
 }
+function ExportCopy({ type, data }) {
+  const fields =
+    type === "page"
+      ? [
+          "path",
+          "title",
+          "desc",
+          "html",
+          "fields",
+          "version",
+          "source",
+          "attributes",
+          "sections",
+          "type",
+          "group",
+          "nav",
+          "noindex",
+          "social",
+        ]
+      : ["title", "html"];
+  const payload = JSON.stringify(
+    { type, data: Object.fromEntries(fields.map((k) => [k, data[k]])) },
+    null,
+    2,
+  );
+  return (
+    <a
+      className="btn"
+      download={"studio-" + type + ".json"}
+      href={
+        "data:application/json;charset=utf-8," + encodeURIComponent(payload)
+      }
+    >
+      <Download />
+      Export for Studio
+    </a>
+  );
+}
 function Resolve({ doc, remote, apply }) {
   const [choices, set] = useState({});
   const original = doc.base || {},
@@ -825,7 +865,7 @@ function Resolve({ doc, remote, apply }) {
       <div key={key} className="stack sectionEdit">
         <b>{label}</b>
         <small>Original · {old ?? "Unknown"}</small>
-        <p>Upstream · {next ?? "Block removed"}</p>
+        <p>Upstream · {next ?? "No unique match"}</p>
         <p>Local · {local}</p>
         <div className="row">
           <button onClick={() => set({ ...choices, [key]: local })}>
@@ -878,11 +918,9 @@ function Resolve({ doc, remote, apply }) {
     compare(k, original[k], doc[k], remote[k], (v) => (merged[k] = v));
   for (const k of ["fields", "attributes"]) {
     merged[k] = [...remote[k]];
+    const matches = align(original, remote, k);
     doc[k].forEach((v, i) => {
-      const j =
-        k === "fields" && original.keys
-          ? remote.keys.indexOf(original.keys[i])
-          : i;
+      const j = matches[i] ?? -1;
       compare(k + " " + (i + 1), original[k]?.[i], v, remote[k][j], (value) => {
         if (j >= 0 && j < remote[k].length) merged[k][j] = value;
         else if (value)
@@ -897,8 +935,9 @@ function Resolve({ doc, remote, apply }) {
     <section className="box pad stack">
       <h2>Resolve changes</h2>
       <p>
-        Review each local edit. Retained text from removed blocks becomes a
-        paragraph.
+        Review each local edit. When a match is missing or ambiguous, keeping
+        the text adds a separate paragraph. Move it to its intended field before
+        publication.
       </p>
       {rows}
       <button onClick={() => apply(merged)}>
@@ -1021,7 +1060,13 @@ export function PageEditor({ path, status }) {
     });
     setLoaded(result);
     show("");
-    notify(action === "publish" ? "Website response verified" : "Page updated");
+    notify(
+      action === "publish"
+        ? status.review
+          ? "Browser preview updated"
+          : "Website response verified"
+        : "Page updated",
+    );
   };
   const step = (from, a, to, b) => {
     a(from.slice(0, -1));
@@ -1068,8 +1113,20 @@ export function PageEditor({ path, status }) {
         <code key={x}>{x}</code>
       ))}
       <small>
-        JSON-LD parsed · Alternates {review.alternates.join(", ") || "None"}
+        JSON-LD · {review.schema.join(", ") || "Missing"} · Alternates{" "}
+        {review.alternates.join(", ") || "None"}
       </small>
+      {review.issues.map((issue, i) => (
+        <p key={i} className="notice">
+          {issue}
+        </p>
+      ))}
+      {review.links.length > 0 && (
+        <p>
+          Correct the paths in Links &amp; image descriptions or publish the
+          destination pages.
+        </p>
+      )}
       {review.duplicates.length > 0 && (
         <p>
           Choose a distinct title. Also used by {review.duplicates.join(", ")}
@@ -1172,7 +1229,12 @@ export function PageEditor({ path, status }) {
         <Resolve
           doc={remote ? { ...data, base: loaded } : data}
           remote={
-            remote || { ...data, ...data.upstream, version: data.version }
+            remote || {
+              ...data,
+              ...data.upstream,
+              base: data.upstream,
+              version: data.version,
+            }
           }
           apply={(v) => {
             set(v);
@@ -1515,6 +1577,9 @@ export function PageEditor({ path, status }) {
             {tab === "History" && (
               <>
                 <h2>Revision history</h2>
+                {data.version > 0 && !edit && (
+                  <ExportCopy type="page" data={data} />
+                )}
                 {[
                   ...(data.existing ? [{ id: 0 }] : []),
                   ...(data.history || []),
@@ -1649,8 +1714,10 @@ export function PageEditor({ path, status }) {
               </p>
               {seo}
               <p>
-                Only the integrated website receives this release. Saving a
-                later draft cancels the scheduled publication.
+                {status.review
+                  ? "Only this browser receives the update. Scheduled jobs run while Studio is open."
+                  : "Only the integrated website receives this release."}{" "}
+                Saving a later draft cancels the scheduled publication.
               </p>
               <label>
                 Optional release time ·{" "}
@@ -1665,7 +1732,11 @@ export function PageEditor({ path, status }) {
                 primary
                 action={() => release(due ? "schedule" : "publish")}
               >
-                {due ? "Schedule release" : "Publish now"}
+                {due
+                  ? "Schedule release"
+                  : status.review
+                    ? "Publish in preview"
+                    : "Publish now"}
               </Button>
             </>
           )}

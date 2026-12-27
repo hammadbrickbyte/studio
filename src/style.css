@@ -1071,3 +1071,34 @@ summary {
     animation: none !important;
   }
 }
+.skeleton {
+  display: grid;
+  gap: 16px;
+  padding: 24px;
+  min-height: 150px;
+  align-content: center;
+}
+.skeleton i {
+  display: block;
+  background: #e8ecf4;
+  height: 14px;
+  border-radius: 6px;
+  width: 85%;
+}
+.skeleton i:first-child {
+  height: 22px;
+  width: 42%;
+}
+.skeleton i:last-child {
+  width: 66%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .skeleton i {
+    animation: loading 1.3s ease-in-out infinite alternate;
+  }
+}
+@keyframes loading {
+  to {
+    opacity: 0.4;
+  }
+}

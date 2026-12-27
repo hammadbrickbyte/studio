@@ -27,9 +27,9 @@ export function Sync() {
         </Button>
       </Heading>
       <p className="notice">
-        Git provides layouts, media and original text. Studio stores private
-        drafts and serves published versions in its integrated website process.
-        A separate deployment cannot see these edits.
+        {import.meta.env.MODE === "review"
+          ? "Refresh checks this private preview’s bundled files against the reviewed commit. Your drafts and releases stay in this browser."
+          : "Git provides layouts, media and original text. Studio stores private drafts and serves published versions in its integrated website process. A separate deployment cannot see these edits."}
       </p>
       {!r ? (
         <Empty>{error}</Empty>

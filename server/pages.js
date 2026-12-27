@@ -1,9 +1,8 @@
+import { structured } from "./rich.js";
 import { parse, serialize, parseFragment } from "parse5";
 import { z } from "zod";
-import { pages, render, origin, sitemap } from "../.site/src/pages.mjs";
-import { server as original } from "../.site/server.mjs";
-import { createServer } from "node:http";
-import { readFileSync } from "node:fs";
+import { pages, render, origin } from "../.site/src/pages.mjs";
+import { website } from "./website.js";
 import { check, hash } from "./store.js";
 
 const langs = ["en", "de", "fr", "it", "nl", "ru"];
@@ -36,11 +35,21 @@ export function source(path) {
   });
   const attributes = [],
     attrLabels = [],
+    attrKeys = [],
     targets = [],
     keys = [],
     seen = new Map();
   const nodes = [],
     labels = [];
+  function identity(parent, prefix) {
+    let key = prefix;
+    for (let el = parent; el && el !== main; el = el.parentNode)
+      key +=
+        "/" + el.tagName + "." + (attr(el, "id") || attr(el, "class") || "");
+    const n = seen.get(key) || 0;
+    seen.set(key, n + 1);
+    return hash(key).slice(0, 14) + "-" + n;
+  }
   if (existing)
     walk(main, (node) => {
       if (
@@ -59,6 +68,7 @@ export function source(path) {
         )
       ) {
         targets.push({ node, name });
+        attrKeys.push(identity(node, name));
         attributes.push(attr(node, name) ?? "");
         attrLabels.push(name === "alt" ? "Image alt" : "Link");
       }
@@ -68,16 +78,7 @@ export function source(path) {
         while (["span", "em", "b", "i", "strong"].includes(parent.tagName))
           parent = parent.parentNode;
         labels.push(parent.tagName);
-        let key = "";
-        for (let el = parent; el && el !== main; el = el.parentNode)
-          key +=
-            "/" +
-            el.tagName +
-            "." +
-            (attr(el, "id") || attr(el, "class") || "");
-        const n = seen.get(key) || 0;
-        seen.set(key, n + 1);
-        keys.push(hash(key).slice(0, 14) + "-" + n);
+        keys.push(identity(parent, ""));
       }
     });
   const fields = nodes.map((n) => n.value.trim());
@@ -94,6 +95,7 @@ export function source(path) {
     keys,
     attributes,
     attrLabels,
+    attrKeys,
     sections: [],
     type: typeFor(pages[path]?.slug || ""),
     group: existing ? "/" + pages[path].slug : "",
@@ -108,7 +110,7 @@ export function source(path) {
   };
   return { doc, main, nodes, targets, data };
 }
-function output(src, edit, clarityId) {
+function output(src, edit) {
   const { doc, main, nodes, targets, data } = src;
   check(
     data.source === edit.source,
@@ -174,6 +176,13 @@ function output(src, edit, clarityId) {
     if (el.tagName === "script" && attr(el, "type") === "application/ld+json") {
       const json = JSON.parse(el.childNodes[0].value);
       Object.assign(json, { url, description: edit.desc });
+      if (
+        data.existing &&
+        json["@type"] !== "Organization" &&
+        json.name &&
+        data.title !== edit.title
+      )
+        json.name = edit.title;
       if (!data.existing) {
         json.name = edit.title;
         json["@type"] = "WebPage";
@@ -183,7 +192,7 @@ function output(src, edit, clarityId) {
       el.childNodes[0].value = JSON.stringify(json).replaceAll("<", "\\u003c");
     }
   });
-  return tracking(serialize(doc), clarityId);
+  return serialize(doc);
 }
 function mainHeading(main) {
   let result = "";
@@ -194,15 +203,6 @@ function mainHeading(main) {
       });
   });
   return result.trim();
-}
-function tracking(html, id) {
-  if (!id) return html;
-  return html.replace(
-    "</body>",
-    '<script defer src="/studio-consent.js" data-project="' +
-      id +
-      '"></script></body>',
-  );
 }
 export function pageService(s) {
   const { one, all, run, db } = s;
@@ -441,7 +441,7 @@ export function pageService(s) {
   }
   function save(input) {
     return s.transaction(() => {
-      const edit = spec.parse(input),
+      const edit = structured(spec.parse(input)),
         path = edit.path;
       check(
         edit.version === (latest(path)?.id || 0),
@@ -715,7 +715,7 @@ export function pageService(s) {
     app.post("/api/sync", (_, res) => res.json({ changed: sync.refresh() }));
     app.post("/api/page", (req, res) => res.json(save(req.body)));
     app.post("/api/preview", (req, res) => {
-      const edit = spec.parse(req.body);
+      const edit = structured(spec.parse(req.body));
       const html = decorate(edit.path, output(source(edit.path), edit), {
         ...edit,
         lang: source(edit.path).data.lang,
@@ -727,10 +727,14 @@ export function pageService(s) {
             !p.startsWith("/assets/") &&
             !own(p) &&
             p !== edit.path &&
-            !one("SELECT id FROM releases WHERE path=?", p),
+            !one("SELECT id FROM releases WHERE path=?", p) &&
+            !one("SELECT 1 FROM redirects WHERE path=?", p) &&
+            !p.startsWith("/studio-media/"),
         );
       const doc = parse(html);
       let missing = 0;
+      const schema = [],
+        issues = [];
       const headings = [],
         alternates = [];
       walk(doc, (n) => {
@@ -747,11 +751,36 @@ export function pageService(s) {
         if (n.tagName === "a")
           n.attrs = n.attrs.filter((a) => a.name !== "href");
         if (n.tagName === "form") n.attrs.push({ name: "inert", value: "" });
+        if (
+          n.tagName === "script" &&
+          attr(n, "type") === "application/ld+json"
+        ) {
+          const item = JSON.parse(n.childNodes[0].value);
+          schema.push(item["@type"] || "Unknown");
+          if (item["@context"] !== "https://schema.org" || !item["@type"])
+            issues.push("Review the schema.org type in the source template.");
+          if (!item.name && !item.headline)
+            issues.push("Add a page heading or name.");
+          if (item.url !== origin + edit.path)
+            issues.push("Match the structured URL to the canonical.");
+          if (!item.description?.trim())
+            issues.push("Write a description in SEO.");
+          if (
+            item.inLanguage &&
+            item.inLanguage !== pages[edit.path]?.lang &&
+            item.inLanguage !== source(edit.path).data.lang
+          )
+            issues.push("Match the schema language to the URL.");
+        }
         if (n.tagName === "script")
           n.attrs = n.attrs.filter((a) => a.name !== "src");
       });
       res.json({
         html: serialize(doc),
+        schema,
+        issues: schema.length
+          ? issues
+          : ["No structured data in this template."],
         links: [...new Set(links)],
         missing,
         duplicates: list()
@@ -850,74 +879,6 @@ export function pageService(s) {
       });
     }
   }
-  const id =
-    s.config.PUBLIC_SITE === "1" && s.config.CLARITY_ENABLED === "1"
-      ? s.config.CLARITY_PROJECT_ID
-      : null;
-  check(!id || /^[a-z0-9]+$/i.test(id), "Invalid Clarity project ID");
-  const consent = readFileSync(new URL("./consent.js", import.meta.url));
-  const server = createServer((req, res) => {
-    if (s.config.PUBLIC_SITE !== "1") res.setHeader("X-Robots-Tag", "noindex");
-    res.setHeader("X-Content-Type-Options", "nosniff");
-    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
-    const path = req.url.split("?")[0].replace(/\/+$/, "") || "/";
-    if (!["GET", "HEAD"].includes(req.method))
-      return original.emit("request", req, res);
-    if (path.startsWith("/studio-media/")) return serveImage(path, res);
-    if (path === "/studio-consent.js") {
-      res.setHeader("Content-Type", "application/javascript");
-      return res.end(consent);
-    }
-    if (path === "/sitemap.xml") {
-      const live = published();
-      const paths = new Set(Object.keys(pages));
-      for (const r of live)
-        if (r.noindex) paths.delete(r.path);
-        else paths.add(r.path);
-      res.setHeader("Content-Type", "application/xml");
-      return res.end(
-        sitemap()
-          .replace(/<url>[\s\S]*?<\/url>/g, "")
-          .replace(
-            "</urlset>",
-            [...paths]
-              .map((p) => "<url><loc>" + origin + p + "</loc></url>")
-              .join("") + "</urlset>",
-          ),
-      );
-    }
-    const alias =
-      !own(path) && one("SELECT target FROM redirects WHERE path=?", path);
-    if (alias) {
-      res.writeHead(301, {
-        Location: alias.target,
-        "Cache-Control": "no-cache",
-      });
-      return res.end();
-    }
-    const live = one("SELECT id,html FROM releases WHERE path=?", path);
-    if (live) res.setHeader("X-Studio-Release", String(live.id));
-    if (!live && !own(path)) return original.emit("request", req, res);
-    if (s.config.PUBLIC_SITE !== "1") res.setHeader("X-Robots-Tag", "noindex");
-    const allow = id ? " https://*.clarity.ms https://c.bing.com" : "";
-    res.setHeader(
-      "Content-Security-Policy",
-      "default-src 'self'; frame-ancestors 'self'; base-uri 'self'; object-src 'none'; form-action 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'" +
-        allow +
-        "; img-src 'self'" +
-        allow +
-        "; connect-src 'self'" +
-        allow,
-    );
-    res.setHeader("Content-Type", "text/html; charset=utf-8");
-    res.setHeader("Cache-Control", "no-cache");
-    const html = decorate(path, live?.html || render(path));
-    res.end(
-      tracking(
-        html,
-        /\/(contact|login|internal|private)(\/|$)/.test(path) ? null : id,
-      ),
-    );
-  });
+  const server = website(s, published, decorate);
   return { server, mount, read, list, save, publish, tick, sync };
 }

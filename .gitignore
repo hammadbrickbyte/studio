@@ -13,3 +13,4 @@ dist/
 .site-backup-*/
 .sync-lock/
 private/
+review-dist/

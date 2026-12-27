@@ -25,6 +25,27 @@ import {
 } from "lucide-react";
 export function Settings({ status: s, reload, mcp }) {
   const [clients, refresh] = useData(mcp ? "grants" : null);
+  if (mcp && s.review)
+    return (
+      <>
+        <Heading title="Remote MCP" sub="Available on the Studio server" />
+        <section className="box pad stack">
+          <h2>Connect a read-only client</h2>
+          <p>
+            On the private Node server, copy the endpoint from this screen and
+            add it to your MCP client. Sign in and review the requested access
+            before approving. Revoke it here at any time.
+          </p>
+          <p>
+            This preview has no OAuth endpoint or client access to your local
+            drafts.
+          </p>
+          <a className="link" href="#integrations">
+            Back to integrations
+          </a>
+        </section>
+      </>
+    );
   if (mcp)
     return (
       <>
@@ -111,7 +132,9 @@ export function Settings({ status: s, reload, mcp }) {
       Globe2,
       "Aurelium website",
       true,
-      "Pages come from hammadbrickbyte/aurelium. Published versions are served by the Studio website process.",
+      s.review
+        ? "Reviewed Aurelium snapshot. All edits stay in this browser."
+        : "Pages come from hammadbrickbyte/aurelium. Published versions are served by the Studio website process.",
       "#pages",
     ],
     [
@@ -145,7 +168,7 @@ export function Settings({ status: s, reload, mcp }) {
     [
       Workflow,
       "Remote MCP",
-      true,
+      !s.review,
       "OAuth and read-only tools for AI clients.",
       "#mcp",
     ],
@@ -156,12 +179,20 @@ export function Settings({ status: s, reload, mcp }) {
         title="Integrations"
         sub="Manage services for Aurelium Studio."
       />
-      {s.demo && (
+      {s.review ? (
         <p className="notice">
-          Local demo · Real Aurelium pages, sample reports and simulated email.
-          Set ADMIN_PASSWORD and APP_SECRET in .env to start a separate live
-          workspace.
+          Private preview · Changes stay in this browser and are lost if you
+          clear site data. Reports are samples. Only use test addresses. No
+          external services are connected.
         </p>
+      ) : (
+        s.demo && (
+          <p className="notice">
+            Local demo · Real Aurelium pages, sample reports and simulated
+            email. Set ADMIN_PASSWORD and APP_SECRET in .env to start a separate
+            live workspace.
+          </p>
+        )
       )}
       <div className="cards">
         {cards.map(([Icon, name, ready, desc, url]) => (
@@ -600,7 +631,9 @@ export function Marketing({ section, audience, draft }) {
           {audience ? (
             <>
               <label>
-                Email addresses · one per line, up to 1,000
+                Email addresses · one per line, up to 1,000{" "}
+                {import.meta.env.MODE === "review" &&
+                  "· Test addresses only, e.g. test@example.com"}
                 <textarea
                   rows={4}
                   value={form.emails}
