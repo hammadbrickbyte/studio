@@ -24,6 +24,7 @@ import {
   Globe2,
 } from "lucide-react";
 export function Settings({ status: s, reload, mcp }) {
+  const [clients, refresh] = useData(mcp ? "grants" : null);
   if (mcp)
     return (
       <>
@@ -51,9 +52,42 @@ export function Settings({ status: s, reload, mcp }) {
             public HTTPS host.
           </p>
           <h2>Read-only access</h2>
-          {["google_report", "list_drafts", "read_draft"].map((name) => (
+          {[
+            "google_report",
+            "list_drafts",
+            "read_draft",
+            "list_pages",
+            "read_page",
+          ].map((name) => (
             <code key={name}>{name}</code>
           ))}
+          <h2>Connected clients · studio:read</h2>
+          {clients?.map((c) => (
+            <div className="between" key={c.id}>
+              <div>
+                <b>{c.name}</b>
+                <p>
+                  <code>{c.redirect}</code>
+                </p>
+                <small>Last use · {c.used ? date(c.used) : "Never"}</small>
+              </div>
+              <Button
+                action={async () => {
+                  if (await confirmAction("Revoke this client?")) {
+                    await api(
+                      "grants/" + encodeURIComponent(c.id),
+                      null,
+                      "DELETE",
+                    );
+                    refresh();
+                  }
+                }}
+              >
+                Revoke
+              </Button>
+            </div>
+          ))}
+          {!clients?.length && <p>No approvals yet.</p>}
           <Button
             action={async () => {
               if (
@@ -62,6 +96,7 @@ export function Settings({ status: s, reload, mcp }) {
                 )
               ) {
                 await api("grants", null, "DELETE");
+                refresh();
                 notify("All MCP access revoked");
               }
             }}
@@ -173,8 +208,9 @@ export function Consent({ id }) {
       <ShieldCheck />
       <h1>Allow read access?</h1>
       <p>
-        {client.name} wants to read all writing drafts and Google reports. Only
-        approve a redirect you trust.
+        {client.name} wants to read all writing drafts, pages (including
+        unpublished copy) and Google reports using studio:read. Only approve a
+        redirect you trust.
       </p>
       <code>{client.redirect}</code>
       <div className="row">

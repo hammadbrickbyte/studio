@@ -33,6 +33,10 @@ export function create(env) {
       return res.status(403).send("Open Studio at its configured BASE_URL.");
     next();
   });
+  app.get("/healthz", (_, res) => res.json({ ok: true }));
+  app.get("/readyz", (_, res) =>
+    res.sendStatus(site.sync.index.size && one("SELECT 1") ? 200 : 503),
+  );
   app.use(express.json({ limit: "2mb" }));
   email.mount(app);
   app.use("/api", (req, res, next) => {
@@ -68,11 +72,12 @@ export function create(env) {
         401,
       );
       const id = token();
+      s.audit("owner.login");
       put("session", id, hash(c.ADMIN_PASSWORD), 43200000);
       res.cookie("studio", id, { ...cookie, maxAge: 43200000 }).json({});
     },
   );
-  mountMcp(app, s, auth);
+  mountMcp(app, s, auth, site);
   app.use("/api", auth);
   app.post("/api/logout", (req, res) => {
     if (req.session) drop("session", req.session);
@@ -143,7 +148,14 @@ export function create(env) {
       return res.status(400).json({
         error: err.issues[0].path.join(".") + " " + err.issues[0].message,
       });
-    if (!err.public) console.error(err.name, err.code || "");
+    if (!err.public)
+      console.error(
+        JSON.stringify({
+          event: "request.failed",
+          status: err.status || 500,
+          at: new Date().toISOString(),
+        }),
+      );
     res.status(err.status || 500).json({
       error: err.public ? err.message : "Could not complete request.",
     });
