@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import {
   Button,
+  confirmAction,
   Heading,
   Modal,
   Empty,
@@ -55,7 +56,11 @@ export function Settings({ status: s, reload, mcp }) {
           ))}
           <Button
             action={async () => {
-              if (confirm("Revoke access for all connected MCP clients?")) {
+              if (
+                await confirmAction(
+                  "Revoke access for all connected MCP clients?",
+                )
+              ) {
                 await api("grants", null, "DELETE");
                 notify("All MCP access revoked");
               }
@@ -182,7 +187,8 @@ export function Consent({ id }) {
   );
 }
 export function Clarity({ status }) {
-  const [items, set] = useState(null);
+  const [report, set] = useState(null),
+    items = report?.items;
   return (
     <>
       <Heading
@@ -199,10 +205,17 @@ export function Clarity({ status }) {
       </Heading>
       <p className="notice">
         {status.demo ? "Sample insights" : "Clarity data"} · Last 3 days. Each
-        refresh uses one export request.{" "}
+        export is cached for four hours.{" "}
+        {report && "Last refreshed " + date(report.refreshed)}{" "}
         <a
           className="link"
-          href="https://clarity.microsoft.com/"
+          href={
+            status.project
+              ? "https://clarity.microsoft.com/projects/view/" +
+                status.project +
+                "/dashboard"
+              : "https://clarity.microsoft.com/"
+          }
           target="_blank"
           rel="noreferrer"
         >
@@ -251,7 +264,12 @@ export function Marketing({ audience, draft, status }) {
     } else {
       const time = new Date(due).getTime();
       if (!(time > Date.now())) throw Error("Choose a time in the future");
-      if (!confirm("Schedule for " + active + " subscribed contacts?")) return;
+      if (
+        !(await confirmAction(
+          "Schedule for " + active + " subscribed contacts?",
+        ))
+      )
+        return;
       await api("campaign", { draft: +id, due: time, subject });
       pick("");
       title("");
@@ -292,7 +310,9 @@ export function Marketing({ audience, draft, status }) {
                 <Button
                   action={async () => {
                     if (
-                      confirm("Unsubscribe this address from marketing emails?")
+                      await confirmAction(
+                        "Unsubscribe this address from marketing emails?",
+                      )
                     ) {
                       await api("contact", { email: c.email }, "DELETE");
                       reload();
@@ -328,7 +348,7 @@ export function Marketing({ audience, draft, status }) {
               ) : c.queued ? (
                 <Button
                   action={async () => {
-                    if (confirm("Cancel pending deliveries?")) {
+                    if (await confirmAction("Cancel pending deliveries?")) {
                       await api("campaign/" + c.id, null, "DELETE");
                       reload();
                     }

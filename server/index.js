@@ -81,11 +81,16 @@ export function create(env) {
   app.get("/api/status", (_, res) =>
     res.json({
       demo,
-      ai: !!c.OPENAI_API_KEY,
+      site: c.SITE_URL || "http://localhost:" + (env.SITE_PORT || 3100),
+      ai: !!(c.OPENAI_API_KEY && c.OPENAI_MODEL),
       google: !!get("google", "account"),
       googleReady: !!(c.GOOGLE_CLIENT_ID && c.GOOGLE_CLIENT_SECRET),
       mail: email.enabled,
-      tracking: !!c.CLARITY_PROJECT_ID,
+      project: c.CLARITY_PROJECT_ID,
+      tracking:
+        !!c.CLARITY_PROJECT_ID &&
+        c.PUBLIC_SITE === "1" &&
+        c.CLARITY_ENABLED === "1",
       clarity: !!c.CLARITY_API_TOKEN,
       mcp: base + "/mcp",
     }),
@@ -95,14 +100,18 @@ export function create(env) {
   email.admin(app);
   app.get("/api/report", async (req, res) => {
     const days = Number(req.query.days);
-    check([7, 30, 90].includes(days), "Invalid range");
-    res.json(await report(s, days));
+
+    res.json(await report(s, days, req.query));
   });
   app.get("/api/clarity", async (_, res) => res.json(await clarity(s)));
   app.post(
     "/api/ai",
     rateLimit({ limit: 30, windowMs: 600000 }),
-    async (req, res) => res.json(await generate(s, req.body)),
+    async (req, res) => {
+      const controller = new AbortController();
+      res.on("close", () => controller.abort());
+      res.json(await generate(s, req.body, controller.signal));
+    },
   );
   app.get("/api/drafts", (_, res) =>
     res.json(all("SELECT id,title,updated FROM drafts ORDER BY updated DESC")),

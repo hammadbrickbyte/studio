@@ -11,10 +11,10 @@ import {
   ArrowDownRight,
   ArrowUpRight,
 } from "lucide-react";
-import { useData, Table, Heading, Empty } from "./ui";
+import { date, pageUrl, useData, Table, Heading, Empty } from "./ui";
 const metrics = [
   ["sessions", "Sessions", MousePointerClick],
-  ["users", "Daily active users", Users],
+  ["users", "Avg. daily users", Users],
   ["views", "Page views", Eye],
   ["conversions", "Key events", Goal],
 ];
@@ -61,7 +61,38 @@ function Chart({ data, prev, dates, color, metric }) {
   const line = curve(data, 680, 200, scale);
   const x = (idx * 100) / (data.length - 1);
   return (
-    <div className="chart">
+    <div
+      className="chart"
+      role="slider"
+      tabIndex={0}
+      aria-label={metric + " by date"}
+      aria-valuemin={1}
+      aria-valuemax={data.length}
+      aria-valuenow={(idx ?? 0) + 1}
+      aria-valuetext={
+        dates[idx ?? 0] + " " + data[idx ?? 0] + " vs " + prev[idx ?? 0]
+      }
+      onFocus={() => hover(0)}
+      onBlur={() => hover(null)}
+      onKeyDown={(e) => {
+        if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) {
+          e.preventDefault();
+          hover(
+            e.key === "Home"
+              ? 0
+              : e.key === "End"
+                ? data.length - 1
+                : Math.max(
+                    0,
+                    Math.min(
+                      data.length - 1,
+                      (idx ?? 0) + (e.key === "ArrowLeft" ? -1 : 1),
+                    ),
+                  ),
+          );
+        }
+      }}
+    >
       {[4, 3, 2, 1, 0].map((n) => (
         <div className="axis" key={n} style={{ top: (4 - n) * 25 + "%" }}>
           <small>{fmt((n * scale) / 4)}</small>
@@ -130,6 +161,8 @@ function Chart({ data, prev, dates, color, metric }) {
             {short(dates[idx])}
             <br />
             {fmt(data[idx])} {metric.toLowerCase()}
+            <br />
+            Previous {fmt(prev[idx])}
           </div>
         </div>
       )}
@@ -211,8 +244,15 @@ function csv(rows) {
 export function Reports({ overview, status }) {
   const [days, range] = useState(30),
     [selected, select] = useState(0);
-  const [r, , error] = useData("report?days=" + days);
-  const [pages] = useData(overview ? "pages" : null);
+  const [filters, set] = useState({ country: "", device: "", end: "" }),
+    [custom, show] = useState(false);
+  const [r, , error] = useData(
+    "report?days=" +
+      days +
+      "&" +
+      new URLSearchParams(Object.entries(filters).filter((a) => a[1])),
+  );
+  const [pages] = useData("pages");
   const points = r?.points;
   const stats =
     points &&
@@ -223,7 +263,7 @@ export function Reports({ overview, status }) {
       const sum = (a) =>
         a.reduce((t, v) => t + v, 0) / (key === "users" ? days : 1);
       const value = sum(data),
-        diff = sum(prev) ? (value / sum(prev) - 1) * 100 : 0;
+        diff = sum(prev) ? (value / sum(prev) - 1) * 100 : null;
       return { name, Icon, data, prev, value, diff, color: colors[i] };
     });
   return (
@@ -240,14 +280,21 @@ export function Reports({ overview, status }) {
           <CalendarDays size={16} />
           <select
             aria-label="Date range"
-            value={days}
-            onChange={(e) => range(+e.target.value)}
+            value={custom ? "custom" : days}
+            onChange={(e) => {
+              show(e.target.value === "custom");
+              if (e.target.value !== "custom") {
+                range(+e.target.value);
+                set({ ...filters, end: "" });
+              }
+            }}
           >
             {[7, 30, 90].map((n) => (
               <option key={n} value={n}>
                 Last {n} days
               </option>
             ))}
+            <option value="custom">Custom dates</option>
           </select>
         </label>
         {overview ? (
@@ -268,6 +315,74 @@ export function Reports({ overview, status }) {
           )
         )}
       </Heading>
+      {custom && (
+        <form
+          className="box pad row"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const { start, end } = e.target.elements;
+            const n =
+              (Date.parse(end.value) - Date.parse(start.value)) / 86400000 + 1;
+            if (n < 2 || n > 90) {
+              end.setCustomValidity("Select 2 to 90 days");
+              end.reportValidity();
+              return;
+            }
+            range(n);
+            set({ ...filters, end: end.value });
+          }}
+        >
+          <label>
+            From
+            <input
+              name="start"
+              type="date"
+              required
+              onChange={(e) => e.target.form.elements.end.setCustomValidity("")}
+            />
+          </label>
+          <label>
+            Through
+            <input
+              name="end"
+              type="date"
+              required
+              onChange={(e) => e.target.setCustomValidity("")}
+            />
+          </label>
+          <button>Apply dates</button>
+        </form>
+      )}
+      {!overview && !status.demo && (
+        <div className="row">
+          {[
+            ["device", ["mobile", "desktop", "tablet"]],
+            [
+              "country",
+              ["US", "GB", "AU", "PK", "CA", "IT", "NL", "FR", "DE", "RU"],
+            ],
+          ].map(([key, values]) => (
+            <label key={key}>
+              Filter by {key}
+              <select
+                value={filters[key]}
+                onChange={(e) => set({ ...filters, [key]: e.target.value })}
+              >
+                <option value="">All</option>
+                {values.map((v) => (
+                  <option key={v}>{v}</option>
+                ))}
+              </select>
+            </label>
+          ))}
+        </div>
+      )}
+      {!overview && r && (
+        <small>
+          Refreshed {date(r.refreshed)} · GA4 {r.zone} · Search Console Pacific
+          time · Recent data may be delayed or partial.
+        </small>
+      )}
       {!r && (
         <section className="box pad">
           {error ? <a href="#integrations">{error} →</a> : <Empty />}
@@ -316,10 +431,15 @@ export function Reports({ overview, status }) {
                   </svg>
                 </div>
                 <small>
-                  <b className={diff < 0 ? "down" : "up"}>
-                    {diff < 0 ? <ArrowDownRight /> : <ArrowUpRight />}
-                    {Math.abs(diff).toFixed(1)}%
-                  </b>{" "}
+                  {diff === null ? (
+                    <span>No baseline</span>
+                  ) : (
+                    <b className={diff < 0 ? "down" : "up"}>
+                      {diff < 0 ? <ArrowDownRight /> : <ArrowUpRight />}
+                      {diff > 0 ? "+" : ""}
+                      {diff.toFixed(1)}%
+                    </b>
+                  )}{" "}
                   vs previous {days} days
                 </small>
               </button>
@@ -346,6 +466,20 @@ export function Reports({ overview, status }) {
           </div>
         </>
       )}
+      {!overview &&
+        ["traffic", "search"].map(
+          (k) =>
+            r?.[k] && (
+              <PageReport
+                key={k}
+                rows={r[k]}
+                pages={pages || []}
+                title={
+                  k === "traffic" ? "GA4 · Top pages" : "Search Console · Pages"
+                }
+              />
+            ),
+        )}
       {overview && pages && (
         <section className="box">
           <div className="between boxTitle">
@@ -384,7 +518,7 @@ export function Reports({ overview, status }) {
               </tr>
             </thead>
             <tbody>
-              {r.queries.map((q) => (
+              {r.queries.slice(0, 100).map((q) => (
                 <tr key={q.name}>
                   <td>{q.name}</td>
                   <td>{fmt(q.clicks)}</td>
@@ -401,5 +535,78 @@ export function Reports({ overview, status }) {
         </section>
       )}
     </>
+  );
+}
+
+function PageReport({ rows, pages, title }) {
+  const [lang, pick] = useState(""),
+    [count, limit] = useState(25);
+  const map = new Map(pages.map((p) => [p.path, p.lang]));
+  const filtered = rows.filter((r) => !lang || map.get(r.path) === lang);
+  const cols = Object.keys(rows[0] || {}).filter((k) => k !== "path");
+  return (
+    <section className="box scroll">
+      <div className="boxTitle between">
+        <h2>{title}</h2>
+        <select
+          aria-label={title + " language"}
+          onChange={(e) => {
+            pick(e.target.value);
+            limit(25);
+          }}
+        >
+          <option value="">All languages</option>
+          {[...new Set(map.values())].map((l) => (
+            <option key={l}>{l}</option>
+          ))}
+        </select>
+        {!!filtered.length && (
+          <a className="link" download="pages.csv" href={csv(filtered)}>
+            Export CSV
+          </a>
+        )}
+      </div>
+      {filtered.length ? (
+        <table>
+          <thead>
+            <tr>
+              <th>URL</th>
+              {cols.map((c) => (
+                <th key={c}>{c}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {filtered.slice(0, count).map((r, i) => (
+              <tr key={i}>
+                <td>
+                  {map.has(r.path) ? (
+                    <a className="link" href={pageUrl(r.path)}>
+                      {map.get(r.path)} · {r.path}
+                    </a>
+                  ) : (
+                    r.path
+                  )}
+                </td>
+                {cols.map((c) => (
+                  <td key={c}>
+                    {c === "ctr"
+                      ? (100 * r[c]).toFixed(1) + "%"
+                      : c === "position"
+                        ? r[c].toFixed(1)
+                        : fmt(r[c])}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <Empty>No pages in this period</Empty>
+      )}
+      {count < filtered.length && (
+        <button onClick={() => limit(count + 25)}>Show more</button>
+      )}
+    </section>
   );
 }
