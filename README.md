@@ -1,25 +1,39 @@
 # Aurelium Studio
 
-Work in progress. Read [the implementation brief](STUDIO-PROMPT.md) for the intended product. It includes future requirements.
+Studio edits the [Aurelium website](https://github.com/hammadbrickbyte/aurelium) from a separate owner workspace. This is a local, pre-launch build. A publication changes only the integrated website process. A separately hosted website cannot see this database.
 
-## Run locally
+![Overview with sample data](docs/screens/overview.jpg)
 
-Use Node 24.12+ and Git. From a clean checkout run the following commands.
+[Page index](docs/screens/pages.jpg) · [Page editor](docs/screens/editor.jpg) · [Mobile navigation](docs/screens/navigation.jpg) · [Phone editor](docs/screens/phone.jpg) · [Website preview](docs/screens/preview.jpg)
+
+## Run on a workstation
+
+Use Git and Node 24.12 or newer in the Node 24 series. Start without provider credentials. The first build retrieves the reviewed public Aurelium commit into the ignored .site directory. Allow disk space for the media and Git checkout.
 
 ```sh
 npm ci
 npm run build
+npm run check
 npm test
+npx playwright install chromium --only-shell
+npm run test:browser
 npm start
 ```
 
-Build and test fetch the public Aurelium checkout into .site on first use. This imports executable JavaScript from that repo. Review and pin a trusted Aurelium revision before using private credentials. The tested revision is 1a40578a94f4c4ed811052852eec9c71df9f162c. For later updates review upstream, run `npm run site:sync` and restart. Refresh in the page list reloads the local index only.
+Use [Studio](http://localhost:3000) and the [integrated website](http://localhost:3100). Match BASE_URL exactly. Without an admin password the loopback demo uses data/demo.sqlite, local sample analytics and simulated mail. Never proxy this mode. The private owner workspace uses data/studio.sqlite. Contact submissions remain separate from mailing lists.
 
-Open http://localhost:3000 for the admin and http://localhost:3100 for the integrated website. Without ADMIN_PASSWORD the admin is a loopback demo with no login, real local website templates, sample reports and simulated email delivery. Do not expose it publicly. The website retains Aurelium's original contact service. Leave ENQUIRY_WEBHOOK unset for testing. Publishing updates the local website process, never the original Git repository or an independent deployment. Drafts and published overrides live in data/demo.sqlite. Configuring an admin starts a separate data/studio.sqlite workspace. Back up private data before changes.
+The browser suite starts isolated servers on ephemeral ports, uses in-memory databases and intercepts Clarity. Set CHROMIUM_PATH for an existing Chromium executable. CAPTURE=1 updates the six screenshot files. Run the upstream suite separately with `npm --prefix .site test`. The check script verifies formatting. This JavaScript project has no separate type-check configuration.
 
-## Handoff
+## Work with pages
 
-- Production build succeeded. A browser smoke check opened Overview, the home editor, the preview frame and the 510-page index at phone width. The Node integration test exercises local publishing, stale writes, markup filtering, a new French URL and sitemap behavior. These checks cover only part of the brief.
-- Existing pages expose main text nodes, SEO title and description, plus an appended rich-text area. New pages use a localized template. Revisions and releases are separate. A published snapshot stays fixed until republished or unpublished. Advanced layout editing, scheduled pages, translation management, sync UI and conflict merging remain open.
-- Google, AI, email, MCP and Clarity service code needs end-to-end verification. No external service credentials were configured. Email supports scheduled campaigns and opt-outs. Triggered sequences and provider webhooks remain open. Review demo isolation, authentication, data retention, token expiry, preview fidelity, accessibility and consent localization before launch. There is no production deployment.
-- Next session should read STUDIO-PROMPT.md and start with `npm ci && npm run build && npm test`. Add the remaining tests and deployment documentation as each workflow is finished.
+1. Open Website pages. Search body copy or paths and filter by language, page type and state. Source sync shows the reviewed commit, counts, diff, conflicts and queue.
+2. Open an editor or create a page. Choose a locale before entering the slug. Use a shared translation group for related Studio pages. Review translated drafts against the English reference where present. New pages require their first manual save.
+3. Save with Ctrl/Cmd+S. Saved pages autosave after a pause unless scheduled, archived, conflicted or invalid. The preview uses local website styles and disables scripts, form actions and navigation. Check SEO and review all copy, claims, links, headings and alt text before publication.
+4. Publish the saved version or choose a local date and time. Changing a scheduled draft marks the job failed for explicit review. The single worker polls every second. A release is a snapshot and remains unchanged until republished or unpublished. The public sitemap includes published indexable Studio URLs. Local staging still sends noindex.
+5. Restore a revision into a draft and publish after review, or unpublish to return to the original page. Unpublishing a new Studio URL removes it from the sitemap. To move a Studio URL, duplicate the body, check the new page, publish it, unpublish the old Studio URL and explicitly approve a same-language redirect from the old editor. Remove inbound redirects before retiring their destination. Original Aurelium URLs remain owned by Git.
+
+## Further reading
+
+- [Operations and provider setup](docs/OPERATIONS.md)
+- [Verification, constraints and next steps](HANDOFF.md)
+- [Configuration example](.env.example) and [product brief](STUDIO-PROMPT.md)
