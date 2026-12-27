@@ -165,6 +165,13 @@ function Rich({ value, change, status }) {
   const editor = useEditor({
     extensions: [StarterKit.configure({ link: { openOnClick: false } })],
     content: value,
+    editorProps: {
+      attributes: {
+        "aria-label": "Rich text editor",
+        role: "textbox",
+        "aria-multiline": "true",
+      },
+    },
     onUpdate: ({ editor }) => change(editor.getHTML()),
   });
   useEditorState({ editor, selector: (ctx) => ctx.transactionNumber });
@@ -204,6 +211,7 @@ function Rich({ value, change, status }) {
         {tools.map(([Icon, name, cmd, opt]) => (
           <button
             key={name}
+            aria-label={name}
             title={name}
             className={editor.isActive(name, opt) ? "active" : "bare"}
             onClick={() => editor.chain().focus()[cmd](opt).run()}
@@ -212,6 +220,7 @@ function Rich({ value, change, status }) {
           </button>
         ))}
         <button
+          aria-label="Edit link"
           title="Edit link"
           className="bare"
           onClick={() => link(editor.getAttributes("link").href || "https://")}
@@ -262,31 +271,92 @@ function useDirty(dirty) {
       e.preventDefault();
       e.returnValue = true;
     }
+    const current = location.hash;
     async function stay(e) {
-      const a = e.target.closest('a[href^="#"]');
-      if (a) {
-        e.preventDefault();
-        if (await confirmAction("Discard unsaved edits and leave this page?"))
-          location.hash = a.hash;
+      const next = location.hash;
+      if (current === next) return;
+      e.stopImmediatePropagation();
+      window.history.replaceState(null, "", current);
+      if (await confirmAction("Discard unsaved changes and leave this page?")) {
+        window.removeEventListener("hashchange", stay, true);
+        location.hash = next;
       }
     }
     window.addEventListener("beforeunload", unload);
-    document.addEventListener("click", stay);
+    window.addEventListener("hashchange", stay, true);
     return () => {
       window.removeEventListener("beforeunload", unload);
-      document.removeEventListener("click", stay);
+      window.removeEventListener("hashchange", stay, true);
     };
   }, [dirty]);
 }
 export function Writing({ id, status }) {
   const [drafts, , err] = useData(id ? null : "drafts");
-  const [saved, reload, error] = useData(
+  const [saved, reload, error, setSaved] = useData(
     id && id !== "new" ? "drafts/" + id : null,
   );
   const [edit, set] = useState(null);
   const data = edit || saved || (id === "new" ? { title: "", html: "" } : null);
   const [history, show] = useState(false);
   useDirty(!!edit);
+  const [problem, fail] = useState(""),
+    [saving, busy] = useState(false);
+  const lock = React.useRef(false);
+  const save = async (auto = false) => {
+    if (!data?.title.trim() || lock.current) return;
+    lock.current = true;
+    busy(true);
+    try {
+      const result = await api(
+        id === "new" ? "drafts" : "drafts/" + id,
+        { title: data.title, html: data.html, updated: data.updated },
+        id === "new" ? "POST" : "PUT",
+      );
+      if (id === "new") {
+        set(null);
+        setTimeout(() => (location.hash = "editor?id=" + result.id), 0);
+      } else {
+        const history =
+          saved.updated === result.updated
+            ? saved.history
+            : [
+                { ...saved, history: undefined, id: saved.updated },
+                ...saved.history,
+              ];
+        setSaved({ ...result, history });
+        set((v) =>
+          v === data ? null : v ? { ...v, updated: result.updated } : null,
+        );
+      }
+      if (!auto) notify("Draft saved");
+      fail("");
+    } catch (e) {
+      fail(e.message);
+    } finally {
+      lock.current = false;
+      busy(false);
+    }
+  };
+  useEffect(() => {
+    if (!id) return;
+    const key = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        save();
+      }
+    };
+    window.addEventListener("keydown", key);
+    const timer =
+      edit &&
+      !problem &&
+      !saving &&
+      saved &&
+      setTimeout(() => save(true), 2400);
+    return () => {
+      window.removeEventListener("keydown", key);
+      clearTimeout(timer);
+    };
+  }, [data, problem, saving]);
   if (!id)
     return (
       <>
@@ -320,24 +390,16 @@ export function Writing({ id, status }) {
       </>
     );
   if (!data) return <Empty>{error}</Empty>;
-  const save = async () => {
-    const result = await api(
-      id === "new" ? "drafts" : "drafts/" + id,
-      data,
-      id === "new" ? "POST" : "PUT",
-    );
-    set(null);
-    notify("Draft saved");
-    if (id === "new") location.hash = "editor?id=" + result.id;
-    else reload();
-  };
   return (
     <>
       <a href="#editor" className="link">
         <ChevronLeft size={16} />
         All drafts
       </a>
-      <Heading title="AI editor" sub={edit ? "Unsaved changes" : "Draft"}>
+      <Heading
+        title="AI editor"
+        sub={saving ? "Saving…" : edit ? "Unsaved changes" : "Draft"}
+      >
         <Button
           icon={History}
           disabled={!saved?.history?.length}
@@ -345,12 +407,23 @@ export function Writing({ id, status }) {
         >
           History
         </Button>
-        <Button primary icon={Save} action={save} disabled={!data.title.trim()}>
+        <Button
+          primary
+          icon={Save}
+          action={() => save()}
+          disabled={saving || !data.title.trim()}
+        >
           Save draft
         </Button>
       </Heading>
+      {problem && (
+        <p className="notice" role="alert">
+          {problem}
+        </p>
+      )}
       <div className="box pad stack">
         <input
+          aria-label="Draft title"
           className="title"
           placeholder="Draft title"
           value={data.title}
@@ -366,6 +439,17 @@ export function Writing({ id, status }) {
         <div className="row">
           {saved && !edit && (
             <>
+              <Button
+                action={async () => {
+                  const copy = await api("drafts", {
+                    title: (data.title + " (copy)").slice(0, 180),
+                    html: data.html,
+                  });
+                  location.hash = "editor?id=" + copy.id;
+                }}
+              >
+                Duplicate
+              </Button>
               <a className="btn" href={"#campaigns?draft=" + id}>
                 <Mail />
                 Use in campaign
@@ -392,7 +476,8 @@ export function Writing({ id, status }) {
               action={async () => {
                 if (await confirmAction("Delete this draft and its history?")) {
                   await api("drafts/" + id, null, "DELETE");
-                  location.hash = "editor";
+                  set(null);
+                  setTimeout(() => (location.hash = "editor"), 0);
                 }
               }}
               icon={Trash}
@@ -701,11 +786,6 @@ function Resolve({ doc, remote, apply }) {
   const original = doc.base || {},
     merged = {
       ...remote,
-      html: doc.html,
-      sections: doc.sections,
-      nav: doc.nav,
-      noindex: doc.noindex,
-      social: doc.social,
       version: remote.version ?? doc.version,
       conflict: false,
     };
@@ -738,7 +818,35 @@ function Resolve({ doc, remote, apply }) {
     );
     assign(choices[key] ?? local);
   }
-  for (const k of ["title", "desc"])
+  for (const k of ["sections", "nav", "noindex"]) {
+    const before = JSON.stringify(original[k]),
+      mine = JSON.stringify(doc[k]),
+      upstream = JSON.stringify(remote[k]);
+    if (mine === before || mine === upstream) continue;
+    if (upstream === before) {
+      merged[k] = doc[k];
+      continue;
+    }
+    const local = choices[k] !== "remote";
+    merged[k] = local ? doc[k] : remote[k];
+    rows.push(
+      <div key={k} className="stack">
+        <b>{k}</b>
+        <p>Original · {before}</p>
+        <p>Upstream · {upstream}</p>
+        <p>Local · {mine}</p>
+        <select
+          aria-label={"Choose " + k}
+          value={local ? "mine" : "remote"}
+          onChange={(e) => set({ ...choices, [k]: e.target.value })}
+        >
+          <option value="mine">Keep mine</option>
+          <option value="remote">Accept upstream</option>
+        </select>
+      </div>,
+    );
+  }
+  for (const k of ["title", "desc", "group", "social", "html"])
     compare(k, original[k], doc[k], remote[k], (v) => (merged[k] = v));
   for (const k of ["fields", "attributes"]) {
     merged[k] = [...remote[k]];
@@ -772,6 +880,7 @@ function Resolve({ doc, remote, apply }) {
   );
 }
 export function PageEditor({ path, status }) {
+  const [target, destination] = useState("");
   const [loaded, , err, setLoaded] = useData(path ? endpoint(path) : null);
   const [edit, set] = useState(null),
     [ai, ask] = useState(null),
@@ -818,7 +927,7 @@ export function PageEditor({ path, status }) {
       );
       fail("");
       if (!auto) notify("Draft saved");
-      if (!path) location.hash = pageUrl(data.path);
+      if (!path) setTimeout(() => (location.hash = pageUrl(data.path)), 0);
     } catch (e) {
       fail(e.message);
       if (e.status === 409 && path) conflict(await api(endpoint(path)));
@@ -983,6 +1092,7 @@ export function PageEditor({ path, status }) {
           disabled={
             actionsDisabled ||
             data.live === data.version ||
+            data.redirect ||
             data.archived ||
             !!(data.approval && data.approval !== "Approved")
           }
@@ -1220,6 +1330,56 @@ export function PageEditor({ path, status }) {
                     Duplicate body
                   </a>
                 )}
+                {!data.existing &&
+                  path &&
+                  !data.live &&
+                  !data.job &&
+                  !data.removed && (
+                    <details>
+                      <summary>
+                        {data.redirect
+                          ? "Redirect to " + data.redirect
+                          : "Redirect this old URL"}
+                      </summary>
+                      {!data.redirect && (
+                        <label>
+                          Published replacement path
+                          <input
+                            placeholder="/new-path"
+                            value={target}
+                            onChange={(e) => destination(e.target.value)}
+                          />
+                        </label>
+                      )}
+                      <Button
+                        disabled={
+                          actionsDisabled || (!target && !data.redirect)
+                        }
+                        action={async () => {
+                          if (
+                            await confirmAction(
+                              data.redirect
+                                ? "Remove this permanent redirect?"
+                                : "Redirect " +
+                                    path +
+                                    " permanently to " +
+                                    target +
+                                    "?",
+                            )
+                          )
+                            setLoaded(
+                              await api("redirect", {
+                                path,
+                                version: data.version,
+                                target: data.redirect ? "" : target,
+                              }),
+                            );
+                        }}
+                      >
+                        {data.redirect ? "Remove redirect" : "Approve redirect"}
+                      </Button>
+                    </details>
+                  )}
                 {data.live ? (
                   <Button
                     disabled={actionsDisabled}

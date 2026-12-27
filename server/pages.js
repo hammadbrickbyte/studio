@@ -161,6 +161,8 @@ function output(src, edit, clarityId) {
       el.childNodes.push(
         ...parseFragment('<meta name="robots" content="noindex">').childNodes,
       );
+    if (!data.existing && attr(el, "aria-current") === "page")
+      el.attrs = el.attrs.filter((a) => a.name !== "aria-current");
     if (!data.existing && attr(el, "class") === "locales") el.childNodes = [];
     if (el.tagName === "head" && !data.existing)
       el.childNodes = el.childNodes.filter(
@@ -209,13 +211,27 @@ export function pageService(s) {
   const latest = (path) =>
     one("SELECT * FROM revisions WHERE path=? ORDER BY id DESC LIMIT 1", path);
   const sync = catalog(s, source);
+  db.exec(
+    "CREATE TABLE IF NOT EXISTS redirects(path TEXT PRIMARY KEY,target TEXT,created INTEGER)",
+  );
+  // The first Studio schema hashed only the original text. Upgrade matching
+  // snapshots without changing any stored revision or its published HTML.
+  function compatible(edit, base) {
+    if (!edit || edit.base || !base) return edit;
+    const { existing, fields, title, desc } = base;
+    if (edit.source !== hash(JSON.stringify({ existing, fields, title, desc })))
+      return edit;
+    return { ...edit, base, source: base.source, attributes: base.attributes };
+  }
   const published = () =>
     all("SELECT r.data FROM revisions r JOIN releases l ON r.id=l.id").map(
       (r) => JSON.parse(r.data),
     );
   const author = s.demo ? "Local demo" : "Owner";
-  function decorate(path, html) {
-    const live = published(),
+  function decorate(path, html, preview) {
+    const live = preview
+        ? [...published().filter((r) => r.path !== path), preview]
+        : published(),
       self = live.find((x) => x.path === path);
     const lang = pages[path]?.lang || self?.lang;
     if (!own(path) && self) {
@@ -309,7 +325,7 @@ export function pageService(s) {
         live: r.live,
         editor: author,
         status:
-          base && base.source !== edit.source
+          base && base.source !== compatible(edit, base).source
             ? "Conflict"
             : r.live === r.id
               ? "Published"
@@ -324,8 +340,22 @@ export function pageService(s) {
         routes.get(r.path).status = r.state;
     for (const r of all("SELECT * FROM archived"))
       if (routes.has(r.path)) routes.get(r.path).status = "Archived";
-    for (const path of sync.removed)
-      if (routes.has(path)) routes.get(path).status = "Removed";
+    for (const path of sync.removed) {
+      if (!routes.has(path)) {
+        const p = read(path);
+        routes.set(path, {
+          path,
+          title: p.title,
+          lang: p.lang,
+          type: p.type,
+          revision: sync.revision,
+        });
+      }
+      routes.get(path).status = "Removed";
+    }
+    for (const r of all("SELECT path FROM redirects"))
+      if (!own(r.path) && routes.has(r.path))
+        routes.get(r.path).status = "Redirect";
     return [...routes.values()].filter(
       (r) =>
         !q ||
@@ -341,13 +371,21 @@ export function pageService(s) {
   }
   function read(path, id) {
     pathSchema.parse(path);
-    const data = sync.index.get(path) || source(path).data,
+    const snapshot =
+      sync.removed.includes(path) &&
+      one(
+        "SELECT b.data FROM manifest m JOIN bases b ON b.digest=m.digest WHERE m.path=? ORDER BY m.id DESC LIMIT 1",
+        path,
+      );
+    const data =
+        sync.index.get(path) ||
+        (snapshot ? JSON.parse(snapshot.data) : source(path).data),
       current = latest(path);
     const row = id
       ? one("SELECT * FROM revisions WHERE path=? AND id=?", path, id)
       : current;
     check(!id || row, "Revision not found", 404);
-    const saved = row && JSON.parse(row.data);
+    const saved = row && compatible(JSON.parse(row.data), data);
     const history = all(
       "SELECT id,created FROM revisions WHERE path=? ORDER BY id DESC",
       path,
@@ -367,17 +405,16 @@ export function pageService(s) {
       archived: !!one("SELECT 1 FROM archived WHERE path=?", path),
       job: one("SELECT * FROM jobs WHERE path=?", path),
       removed: sync.removed.includes(path),
+      redirect: one("SELECT target FROM redirects WHERE path=?", path)?.target,
     };
     if (conflict) doc.upstream = source(path).data;
     const reference =
       doc.group && doc.lang !== "en"
         ? doc.existing
           ? doc.group
-          : list().find(
-              (r) =>
-                r.lang === "en" &&
-                latest(r.path) &&
-                JSON.parse(latest(r.path).data).group === doc.group,
+          : one(
+              "SELECT path FROM revisions WHERE id IN (SELECT max(id) FROM revisions GROUP BY path) AND json_extract(data,'$.lang')='en' AND json_extract(data,'$.group')=?",
+              doc.group,
             )?.path
         : null;
     if (
@@ -399,7 +436,7 @@ export function pageService(s) {
             ? "Outdated"
             : "Awaiting review";
     }
-    return doc;
+    return structuredClone(doc);
   }
   function save(input) {
     return s.transaction(() => {
@@ -495,6 +532,7 @@ export function pageService(s) {
       "Approve the current translation first",
       409,
     );
+    check(!edit.redirect, "Remove the redirect before publishing", 409);
     check(edit.live !== version, "Already published", 409);
     return edit;
   }
@@ -538,6 +576,40 @@ export function pageService(s) {
     }
   }
   function mount(app) {
+    app.post("/api/redirect", (req, res) => {
+      const { path, version, target } = req.body,
+        doc = read(path);
+      check(
+        !own(path) &&
+          !doc.removed &&
+          doc.version &&
+          doc.version === version &&
+          !doc.live &&
+          !doc.job,
+        "Choose an unpublished Studio URL without a schedule.",
+        409,
+      );
+      if (target) {
+        pathSchema.parse(target);
+        check(
+          target !== path &&
+            (own(target) || one("SELECT 1 FROM releases WHERE path=?", target)),
+          "Choose a published destination.",
+        );
+        check(
+          doc.lang === read(target).lang,
+          "Choose a destination in the same language.",
+        );
+        run(
+          "INSERT OR REPLACE INTO redirects VALUES(?,?,?)",
+          path,
+          target,
+          Date.now(),
+        );
+      } else run("DELETE FROM redirects WHERE path=?", path);
+      s.audit(target ? "redirect.approved" : "redirect.removed", path);
+      res.json(read(path));
+    });
     app.get("/api/pages", (req, res) =>
       res.json(
         list(
@@ -578,7 +650,10 @@ export function pageService(s) {
     app.post("/api/page", (req, res) => res.json(save(req.body)));
     app.post("/api/preview", (req, res) => {
       const edit = spec.parse(req.body);
-      const html = decorate(edit.path, output(source(edit.path), edit));
+      const html = decorate(edit.path, output(source(edit.path), edit), {
+        ...edit,
+        lang: source(edit.path).data.lang,
+      });
       const links = [...html.matchAll(/href="(\/[^"?#]*)/g)]
         .map((m) => m[1])
         .filter(
@@ -689,6 +764,12 @@ export function pageService(s) {
                 "Publication changed. Reload first.",
                 409,
               );
+              if (!own(path))
+                check(
+                  !one("SELECT 1 FROM redirects WHERE target=?", path),
+                  "Remove incoming redirects first.",
+                  409,
+                );
               run("DELETE FROM releases WHERE path=?", path);
               run("DELETE FROM jobs WHERE path=?", path);
               run(
@@ -750,6 +831,15 @@ export function pageService(s) {
               .join("") + "</urlset>",
           ),
       );
+    }
+    const alias =
+      !own(path) && one("SELECT target FROM redirects WHERE path=?", path);
+    if (alias) {
+      res.writeHead(301, {
+        Location: alias.target,
+        "Cache-Control": "no-cache",
+      });
+      return res.end();
     }
     const live = one("SELECT html FROM releases WHERE path=?", path);
     if (!live && !own(path)) return original.emit("request", req, res);

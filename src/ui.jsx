@@ -8,6 +8,20 @@ import {
   Check,
 } from "lucide-react";
 export function notify(message, error = false) {
+  const active = document.querySelector("dialog[open]");
+  if (active && error) {
+    let alert = active.querySelector("[data-error]");
+    if (!alert) {
+      alert = document.createElement("p");
+      alert.dataset.error = "1";
+      alert.className = "notice";
+      alert.setAttribute("role", "alert");
+      active.append(alert);
+    }
+    alert.textContent = message;
+    alert.scrollIntoView({ block: "nearest" });
+    return;
+  }
   window.dispatchEvent(
     new CustomEvent("toast", { detail: { message, error } }),
   );
@@ -51,6 +65,8 @@ export function Button({ children, action, primary, icon: Icon, ...rest }) {
   return (
     <button
       className={primary ? "primary" : ""}
+      aria-label={rest["aria-label"] || rest.title}
+      title={rest.title || rest["aria-label"]}
       {...rest}
       disabled={busy || rest.disabled}
       onClick={async (ev) => {

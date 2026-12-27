@@ -203,6 +203,7 @@ function Pages() {
               "Failed",
               "Archived",
               "Removed",
+              "Redirect",
             ].map((t) => (
               <option key={t}>{t}</option>
             ))}
@@ -302,7 +303,14 @@ function App() {
       toggle(false);
       window.scrollTo(0, 0);
     };
-    const logout = () => expire(true);
+    const logout = () => {
+      document
+        .querySelectorAll("dialog[open]")
+        .forEach((d) =>
+          d.dispatchEvent(new Event("cancel", { cancelable: true })),
+        );
+      expire(true);
+    };
     let timer;
     const show = (e) => {
       clearTimeout(timer);
@@ -314,7 +322,14 @@ function App() {
     window.addEventListener("toast", show);
   }, []);
   if (status === false || error === "Sign in required")
-    return <Login reload={reload} />;
+    return (
+      <Login
+        reload={() => {
+          expire(false);
+          reload();
+        }}
+      />
+    );
   if (!status) return <Empty>{error}</Empty>;
   const [key, query] = hash.slice(1).split("?");
   const section = key?.split("/")[0] || "overview";
@@ -408,6 +423,7 @@ function App() {
               icon={LogOut}
               action={async () => {
                 await api("logout", {});
+                expire(false);
                 reload();
               }}
             />
@@ -435,7 +451,7 @@ function App() {
               Demo mode
             </a>
           ) : (
-            <span>Admin</span>
+            <b className="pill">{status.environment}</b>
           )}
           <a className="bare" title="Integrations" href="#integrations">
             <Plug size={18} />

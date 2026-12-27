@@ -1,7 +1,7 @@
 import express from "express";
 import helmet from "helmet";
 import { rateLimit } from "express-rate-limit";
-import { timingSafeEqual } from "node:crypto";
+import { timingSafeEqual, scryptSync } from "node:crypto";
 import { ZodError } from "zod";
 import { createStore, check, hash, token } from "./store.js";
 import { mail } from "./mail.js";
@@ -14,6 +14,9 @@ export function create(env) {
     site = pageService(s),
     email = mail(s);
   const { config: c, demo, base, get, put, drop, one, all, run } = s;
+  const salt = token();
+  const verifier = !demo && scryptSync(c.ADMIN_PASSWORD, salt, 64);
+  const sessionStamp = () => hash(c.APP_SECRET + "|" + c.ADMIN_PASSWORD);
   const secure = base.startsWith("https:");
   const cookie = { httpOnly: true, sameSite: "lax", secure, path: "/" };
   app.use(
@@ -56,7 +59,7 @@ export function create(env) {
     if (!demo) {
       const id = req.headers.cookie?.match(/(?:^|; )studio=([\w-]+)/)?.[1];
       check(
-        id && get("session", id) === hash(c.ADMIN_PASSWORD),
+        id && get("session", id) === sessionStamp(),
         "Sign in required",
         401,
       );
@@ -71,16 +74,13 @@ export function create(env) {
       check(
         !demo &&
           typeof req.body?.password === "string" &&
-          timingSafeEqual(
-            Buffer.from(hash(req.body.password)),
-            Buffer.from(hash(c.ADMIN_PASSWORD)),
-          ),
+          timingSafeEqual(scryptSync(req.body.password, salt, 64), verifier),
         "Incorrect password",
         401,
       );
       const id = token();
       s.audit("owner.login");
-      put("session", id, hash(c.ADMIN_PASSWORD), 43200000);
+      put("session", id, sessionStamp(), 43200000);
       res.cookie("studio", id, { ...cookie, maxAge: 43200000 }).json({});
     },
   );
@@ -93,6 +93,7 @@ export function create(env) {
   app.get("/api/status", (_, res) =>
     res.json({
       demo,
+      environment: c.PUBLIC_SITE === "1" ? "Public" : "Staging",
       site: c.SITE_URL || "http://localhost:" + (env.SITE_PORT || 3100),
       ai: !!(c.OPENAI_API_KEY && c.OPENAI_MODEL),
       google: !!get("google", "account"),
@@ -170,8 +171,22 @@ export function create(env) {
   return { app, s, site, email };
 }
 if (import.meta.main) {
+  if (!process.env.ADMIN_PASSWORD) {
+    delete process.env.ENQUIRY_WEBHOOK;
+    process.env.PUBLIC_SITE = "0";
+    process.env.DATA_DIRECTORY =
+      (process.env.STUDIO_DATA || "data") + "/demo-enquiries";
+  } else
+    process.env.DATA_DIRECTORY ||=
+      (process.env.STUDIO_DATA || "data") + "/enquiries";
   const { app, s, site, email } = create(process.env);
-  setInterval(site.tick, 1000);
+  setInterval(() => {
+    try {
+      site.tick();
+    } catch {
+      console.error(JSON.stringify({ event: "release.worker.failed" }));
+    }
+  }, 1000);
   const host = s.local ? "127.0.0.1" : process.env.HOST || "127.0.0.1";
   app.listen(Number(process.env.PORT || 3000), host, () =>
     console.log("Studio", s.base, s.demo ? "(demo)" : ""),

@@ -124,3 +124,81 @@ test("API isolation, schedules, optimistic writes, translations and persistence"
   bad.attributes[bad.attrLabels.indexOf("Link")] = "javascript:alert(1)";
   assert.throws(() => ctx.site.save(bad));
 });
+test("Translation approval, stale schedules, original snapshots, redirect review and backup restore", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "studio-"));
+  const ctx = await launch({ STUDIO_DATA: dir });
+  t.after(() => {
+    ctx.close();
+    rmSync(dir, { recursive: true });
+  });
+  const { s, api, site, get } = ctx;
+  const { snapshot } = await import("../scripts/snapshot.mjs");
+  const { DatabaseSync } = await import("node:sqlite");
+  const { hash } = await import("../server/store.js");
+  const original = source("/about").data;
+  const { existing, fields, title, desc } = original;
+  const legacy = {
+    path: "/about",
+    lang: "en",
+    title: "Old draft",
+    existing,
+    fields,
+    desc,
+    html: "",
+    source: hash(JSON.stringify({ existing, fields, title, desc })),
+  };
+  s.run(
+    "INSERT INTO revisions(path,created,data) VALUES(?,?,?)",
+    legacy.path,
+    Date.now(),
+    JSON.stringify(legacy),
+  );
+  assert.equal(site.read("/about").conflict, false);
+  const fr = site.save(site.read("/fr/about"));
+  assert.equal(fr.approval, "Awaiting review");
+  assert.throws(() => site.publish(fr.path, fr.version), /Approve/);
+  assert.equal(
+    (await api("approve", { ...fr, stamp: fr.reference.stamp })).status,
+    200,
+  );
+  site.publish(fr.path, fr.version);
+  site.save({ ...site.read("/about"), title: "Later" });
+  assert.equal(site.read(fr.path).approval, "Outdated");
+  const draft = site.save({
+    ...site.read("/old-address"),
+    title: "Old address",
+  });
+  const schedule = await api("schedule", { ...draft, due: Date.now() + 50000 });
+  assert.equal(schedule.status, 200);
+  const updated = site.save({ ...draft, title: "Later edit" });
+  assert.equal(updated.job.state, "Failed");
+  await api("cancel", updated);
+  assert.equal(
+    (await api("redirect", { ...updated, target: "/missing" })).status,
+    400,
+  );
+  assert.equal(
+    (await api("redirect", { ...updated, target: "/about" })).status,
+    200,
+  );
+  assert.equal(await (await get(draft.path)).text(), render("/about"));
+  assert.throws(() => site.publish(draft.path, updated.version), /redirect/);
+  await snapshot(join(dir, "demo.sqlite"), join(dir, "backup.sqlite"));
+  await snapshot(join(dir, "backup.sqlite"), join(dir, "restored.sqlite"));
+  const restored = new DatabaseSync(join(dir, "restored.sqlite"), {
+    readOnly: true,
+  });
+  assert.equal(
+    restored.prepare("SELECT count(*) n FROM revisions").get().n,
+    s.one("SELECT count(*) n FROM revisions").n,
+  );
+  assert.equal(
+    restored.prepare("SELECT id FROM releases WHERE path=?").get(fr.path).id,
+    fr.version,
+  );
+  restored.close();
+  await assert.rejects(
+    snapshot(join(dir, "backup.sqlite"), join(dir, "restored.sqlite")),
+    /EEXIST/,
+  );
+});

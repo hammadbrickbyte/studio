@@ -68,6 +68,37 @@ export function createStore(env) {
   );
   if (!demo && env.NODE_ENV === "production")
     check(origin.protocol === "https:", "Production requires HTTPS");
+  if (env.NODE_ENV === "production") {
+    check(
+      !env.MEMORY && env.STUDIO_DATA && env.DATA_DIRECTORY,
+      "Use persistent STUDIO_DATA and DATA_DIRECTORY",
+    );
+    check(
+      env.SITE_URL === "https://aureliumstudio.com" &&
+        origin.hostname !== "aureliumstudio.com",
+      "Use separate HTTPS origins for Studio and Aurelium.",
+    );
+  }
+  check(
+    !env.PORT || Number(env.PORT) !== Number(env.SITE_PORT || 3100),
+    "Set separate ports",
+  );
+  if (!demo) {
+    check(
+      !env.GA4_PROPERTY_ID || /^\d+$/.test(env.GA4_PROPERTY_ID),
+      "Invalid GA4 property",
+    );
+    check(
+      !env.GSC_SITE_URL ||
+        /^(sc-domain:aureliumstudio\.com|https:\/\/aureliumstudio\.com\/.*)$/.test(
+          env.GSC_SITE_URL,
+        ),
+      "Use an Aurelium Search Console property",
+    );
+    check(!env.OPENAI_API_KEY || env.OPENAI_MODEL, "Set OPENAI_MODEL");
+    if (env.GA4_TIME_ZONE)
+      new Intl.DateTimeFormat("en", { timeZone: env.GA4_TIME_ZONE });
+  }
   const config = demo ? {} : env;
   const key = createHash("sha256")
     .update(config.APP_SECRET || token())
@@ -172,11 +203,6 @@ export function createStore(env) {
           prev.title,
           prev.html,
           prev.updated,
-        );
-        run(
-          "DELETE FROM versions WHERE draft=? AND id NOT IN (SELECT id FROM versions WHERE draft=? ORDER BY id DESC LIMIT 25)",
-          id,
-          id,
         );
         run(
           "UPDATE drafts SET title=?,html=?,updated=? WHERE id=?",
