@@ -202,3 +202,33 @@ test("Translation approval, stale schedules, original snapshots, redirect review
     /EEXIST/,
   );
 });
+test("Only catalogued website images can be transformed and referenced", async (t) => {
+  const ctx = await launch({ MEMORY: true });
+  t.after(() => ctx.close());
+  const [m] = await (await ctx.api("media")).json();
+  const r = await ctx.get(m.compact);
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get("content-type"), "image/webp");
+  const { imageSize } = await import("image-size");
+  assert.ok(imageSize(new Uint8Array(await r.arrayBuffer())).width <= 800);
+  assert.equal(
+    (await ctx.get("/studio-media/compact/missing.webp")).status,
+    404,
+  );
+  const input = {
+    ...ctx.site.read("/images"),
+    title: "Media",
+    sections: [
+      { kind: "Image", text: "Alt & detail", url: m.url, size: "compact" },
+    ],
+  };
+  const saved = ctx.site.save(input);
+  ctx.site.publish(input.path, saved.version);
+  assert.ok((await (await ctx.get(input.path)).text()).includes(m.compact));
+  assert.throws(() =>
+    ctx.site.save({
+      ...saved,
+      sections: [{ kind: "Image", text: "Unsafe", url: "/other.svg" }],
+    }),
+  );
+});

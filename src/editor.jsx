@@ -643,7 +643,9 @@ function New({ start }) {
 function Sections({ items, set }) {
   const [picker, pick] = useState(null),
     [q, find] = useState("");
-  const [media] = useData(picker === null ? null : "media");
+  const [media] = useData(
+    picker === null && !items.some((b) => b.kind === "Image") ? null : "media",
+  );
   const patch = (i, x) =>
     set(items.map((v, j) => (i === j ? { ...v, ...x } : v)));
   const move = (i, j) => {
@@ -690,7 +692,34 @@ function Sections({ items, set }) {
           {b.kind === "Image" && (
             <>
               <button onClick={() => pick(i)}>Choose image</button>
-              {b.url && <img width="180" src={b.url} alt={b.text} />}
+              {b.url && (
+                <>
+                  <label>
+                    Image fit and compression
+                    <select
+                      value={b.size || "original"}
+                      onChange={(e) => patch(i, { size: e.target.value })}
+                    >
+                      <option value="original">Original WebP</option>
+                      <option value="compact">
+                        Compress · fit within 800 px
+                      </option>
+                      <option value="wide">
+                        Compress · center crop up to 1200 × 675
+                      </option>
+                    </select>
+                  </label>
+                  <img
+                    width="180"
+                    src={media?.find((m) => m.url === b.url)?.[b.size] || b.url}
+                    alt={b.text}
+                  />
+                  <small>
+                    Check the focal point after cropping. The source file stays
+                    unchanged.
+                  </small>
+                </>
+              )}
             </>
           )}
           <label>
@@ -770,8 +799,7 @@ function Sections({ items, set }) {
                   <small>
                     {m.width} × {m.height} · {Math.ceil(m.bytes / 1024)} KB
                     <br />
-                    {m.uses.length} source pages ·{" "}
-                    {m.uses.slice(0, 2).join(", ")}
+                    {m.uses.length} pages · {m.uses.slice(0, 2).join(", ")}
                   </small>
                 </button>
               ))}
@@ -1042,6 +1070,20 @@ export function PageEditor({ path, status }) {
       <small>
         JSON-LD parsed · Alternates {review.alternates.join(", ") || "None"}
       </small>
+      {review.duplicates.length > 0 && (
+        <p>
+          Choose a distinct title. Also used by {review.duplicates.join(", ")}
+        </p>
+      )}
+      {review.headings.filter((h) => h.startsWith("h1 ")).length !== 1 && (
+        <p>Use one main heading. Review the outline.</p>
+      )}
+      {review.missing > 0 && (
+        <p>
+          Check Content → Links & image descriptions. Leave decorative images
+          empty.
+        </p>
+      )}
       <details>
         <summary>Heading outline</summary>
         {review.headings.map((h, i) => (

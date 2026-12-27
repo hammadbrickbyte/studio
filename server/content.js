@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { check, clean } from "./store.js";
+import { imagePath } from "./media.js";
 import { media } from "./catalog.js";
 export const link = z
   .string()
@@ -19,6 +20,7 @@ const section = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("CTA"), text, url: link }),
   z.object({
     kind: z.literal("Image"),
+    size: z.enum(["original", "compact", "wide"]).default("original"),
     text: text.trim().min(1),
     url: z
       .string()
@@ -83,7 +85,7 @@ export function blocks(sections = []) {
   return sections
     .map((b) => {
       const t = esc(b.text),
-        u = esc(b.url || "");
+        u = esc(b.kind === "Image" ? imagePath(b.url, b.size) : b.url || "");
       switch (b.kind) {
         case "Heading":
           return "<h2>" + t + "</h2>";

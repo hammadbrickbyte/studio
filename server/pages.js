@@ -9,6 +9,7 @@ import { check, hash } from "./store.js";
 const langs = ["en", "de", "fr", "it", "nl", "ru"];
 const own = (path) => Object.hasOwn(pages, path);
 import { spec, pathSchema, validate, blocks, esc } from "./content.js";
+import { imagePath, serveImage } from "./media.js";
 import { catalog, typeFor, media } from "./catalog.js";
 const attr = (el, key) => el.attrs?.find((a) => a.name === key)?.value;
 const set = (el, key, value) => {
@@ -459,6 +460,7 @@ export function pageService(s) {
           segment &&
             ![
               "assets",
+              "studio-media",
               "api",
               "journal",
               "404",
@@ -533,6 +535,12 @@ export function pageService(s) {
       409,
     );
     check(!edit.redirect, "Remove the redirect before publishing", 409);
+    check(
+      edit.sections.every(
+        (b) => b.text.trim() && (b.kind !== "FAQ" || b.answer.trim()),
+      ),
+      "Complete or remove empty sections before publication.",
+    );
     check(edit.live !== version, "Already published", 409);
     return edit;
   }
@@ -626,16 +634,35 @@ export function pageService(s) {
     app.get("/api/source", (req, res) =>
       res.json(source(pathSchema.parse(req.query.path)).data),
     );
-    app.get("/api/media", (_, res) =>
+    app.get(/^\/studio-media\//, (req, res) => serveImage(req.path, res));
+    app.get("/api/media", (_, res) => {
+      const edits = all(
+        "SELECT path,data FROM revisions WHERE id IN (SELECT max(id) FROM revisions GROUP BY path) OR id IN (SELECT id FROM releases)",
+      ).map((r) => JSON.parse(r.data));
       res.json(
         media.map((m) => ({
           ...m,
-          uses: [...sync.index.values()]
-            .filter((p) => p.assets.includes(m.url))
-            .map((p) => p.path),
+          compact: imagePath(m.url, "compact"),
+          wide: imagePath(m.url, "wide"),
+          uses: [
+            ...new Set(
+              [...sync.index.values()]
+                .filter((p) => p.assets.includes(m.url))
+                .map((p) => p.path)
+                .concat(
+                  edits
+                    .filter((r) =>
+                      r.sections?.some(
+                        (b) => b.kind === "Image" && b.url === m.url,
+                      ),
+                    )
+                    .map((r) => r.path),
+                ),
+            ),
+          ],
         })),
-      ),
-    );
+      );
+    });
     app.get("/api/sync", (_, res) =>
       res.json({
         ...sync.info(),
@@ -688,6 +715,13 @@ export function pageService(s) {
         html: serialize(doc),
         links: [...new Set(links)],
         missing,
+        duplicates: list()
+          .filter(
+            (r) =>
+              r.path !== edit.path &&
+              r.title.trim().toLowerCase() === edit.title.toLowerCase(),
+          )
+          .map((r) => r.path),
         headings,
         alternates,
       });
@@ -810,6 +844,7 @@ export function pageService(s) {
     const path = req.url.split("?")[0].replace(/\/+$/, "") || "/";
     if (!["GET", "HEAD"].includes(req.method))
       return original.emit("request", req, res);
+    if (path.startsWith("/studio-media/")) return serveImage(path, res);
     if (path === "/studio-consent.js") {
       res.setHeader("Content-Type", "application/javascript");
       return res.end(consent);
