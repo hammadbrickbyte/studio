@@ -72,12 +72,17 @@ export function createStore(env) {
   const key = createHash("sha256")
     .update(config.APP_SECRET || token())
     .digest();
-  if (!env.MEMORY) mkdirSync("data", { recursive: true, mode: 0o700 });
+  const dir = env.STUDIO_DATA || "data";
+  if (!env.MEMORY) mkdirSync(dir, { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(
-    env.MEMORY ? ":memory:" : "data/" + (demo ? "demo" : "studio") + ".sqlite",
+    env.MEMORY
+      ? ":memory:"
+      : dir + "/" + (demo ? "demo" : "studio") + ".sqlite",
   );
   db.exec(`
+ PRAGMA busy_timeout=5000;
  PRAGMA journal_mode=WAL;
+ CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY,created INTEGER,event TEXT,subject TEXT);
  PRAGMA foreign_keys=ON;
  CREATE TABLE IF NOT EXISTS secrets(kind TEXT,id TEXT,value TEXT,expires INTEGER,PRIMARY KEY(kind,id));
  CREATE TABLE IF NOT EXISTS drafts(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT,html TEXT,updated INTEGER);
@@ -224,6 +229,13 @@ export function createStore(env) {
       );
   }
   return {
+    audit: (event, subject = "") =>
+      run(
+        "INSERT INTO audit(created,event,subject) VALUES(?,?,?)",
+        Date.now(),
+        event,
+        subject,
+      ),
     db,
     run,
     all,

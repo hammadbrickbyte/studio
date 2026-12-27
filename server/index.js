@@ -131,22 +131,19 @@ export function create(env) {
   app.use((err, req, res, next) => {
     if (res.headersSent) return next(err);
     if (err instanceof ZodError)
-      return res
-        .status(400)
-        .json({
-          error: err.issues[0].path.join(".") + " " + err.issues[0].message,
-        });
-    if (!err.public) console.error(err.name, err.code || "");
-    res
-      .status(err.status || 500)
-      .json({
-        error: err.public ? err.message : "Could not complete request.",
+      return res.status(400).json({
+        error: err.issues[0].path.join(".") + " " + err.issues[0].message,
       });
+    if (!err.public) console.error(err.name, err.code || "");
+    res.status(err.status || 500).json({
+      error: err.public ? err.message : "Could not complete request.",
+    });
   });
   return { app, s, site, email };
 }
 if (import.meta.main) {
   const { app, s, site, email } = create(process.env);
+  setInterval(site.tick, 1000);
   const host = s.local ? "127.0.0.1" : process.env.HOST || "127.0.0.1";
   app.listen(Number(process.env.PORT || 3000), host, () =>
     console.log("Studio", s.base, s.demo ? "(demo)" : ""),

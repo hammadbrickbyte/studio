@@ -1,0 +1,126 @@
+import { createServer } from "node:http";
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { create } from "../server/index.js";
+import { pages, render, sitemap } from "../.site/src/pages.mjs";
+import { source } from "../server/pages.js";
+import { once } from "node:events";
+export async function launch(env) {
+  const admin = createServer().listen(0, "127.0.0.1");
+  await once(admin, "listening");
+  const base = "http://127.0.0.1:" + admin.address().port;
+  const ctx = create({ ...env, BASE_URL: base }),
+    web = ctx.site.server.listen(0, "127.0.0.1"),
+    bound = admin.on("request", ctx.app);
+  await once(web, "listening");
+  const url = (s) => "http://127.0.0.1:" + s.address().port;
+  return {
+    ...ctx,
+    get: (p) => fetch(url(web) + p),
+    api: (p, data) =>
+      fetch(url(admin) + "/api/" + p, {
+        headers: {
+          origin: base,
+          "content-type": "application/json",
+        },
+        method: data ? "POST" : "GET",
+        body: JSON.stringify(data),
+      }),
+    close() {
+      web.close();
+      admin.close();
+      ctx.s.db.close();
+    },
+  };
+}
+test("Upstream parity, staging policy and editable blocks on every route", async (t) => {
+  const ctx = await launch({ MEMORY: true });
+  t.after(() => ctx.close());
+  const { get, site } = ctx;
+  assert.equal(site.sync.refresh(), false);
+  assert.equal(site.list().length, Object.keys(pages).length);
+  assert.deepEqual(Object.values(site.sync.info().counts), Array(6).fill(85));
+  assert.equal(await (await get("/sitemap.xml")).text(), sitemap());
+  for (const path of Object.keys(pages)) {
+    const p = source(path).data;
+    assert.ok(p.fields.length, path);
+    assert.equal(p.fields.length, new Set(p.keys).size);
+    const r = await get(path);
+    assert.equal(r.headers.get("x-robots-tag"), "noindex");
+    assert.ok((await r.text()) === render(path), path);
+  }
+  assert.equal((await get("/api/pages")).status, 404);
+  assert.equal((await get("/fr/unknown")).status, 404);
+});
+test("API isolation, schedules, optimistic writes, translations and persistence", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "studio-"));
+  let ctx = await launch({ STUDIO_DATA: dir });
+  t.after(() => {
+    ctx.close();
+    rmSync(dir, { recursive: true });
+  });
+  const { site, api, get } = ctx;
+  for (const path of [
+    "/assets/test",
+    "/fr/404",
+    "/fr/de/name",
+    "/en/name",
+    "/journal",
+    "/api/login",
+    "/bad--slug",
+  ])
+    assert.throws(() => site.save({ ...site.read(path), title: "Reserved" }));
+  const path = "/ru/primer",
+    title = "Привет, Équipe & друзья!",
+    input = {
+      ...site.read(path),
+      title,
+      html: "<script>alert(1)</script><p>Пример</p>",
+      sections: [
+        { kind: "FAQ", text: "Test?", answer: "<svg onload=alert(1)>" },
+      ],
+    };
+  const saved = site.save(input);
+  assert.throws(() => site.save(input), /newer/);
+  const preview = await (await api("preview", saved)).json();
+  assert.match(preview.html, /Пример/);
+  assert.doesNotMatch(
+    preview.html,
+    /<script[^>]* src=|<svg onload|<a [^>]*href=/,
+  );
+  assert.equal((await get(path)).status, 404);
+  assert.equal(
+    (
+      await api("schedule", {
+        path,
+        version: saved.version,
+        due: Date.now() + 60000,
+      })
+    ).status,
+    200,
+  );
+  ctx.s.run("UPDATE jobs SET due=0");
+  site.tick();
+  assert.match(await (await get(path)).text(), /Привет/);
+  assert.match(await (await get("/sitemap.xml")).text(), /ru\/primer/);
+  ctx.close();
+  ctx = await launch({ STUDIO_DATA: dir });
+  assert.equal(ctx.site.read(path).title, title);
+  assert.match(await (await ctx.get(path)).text(), /Пример/);
+  const old = ctx.site.read("/about");
+  old.fields[0] = "Edited heading";
+  const first = ctx.site.save(old);
+  const newer = ctx.site.save({ ...first, title: "New title" });
+  assert.equal((await ctx.api("publish", newer)).status, 200);
+  const restored = ctx.site.save(ctx.site.read("/about", first.version));
+  assert.equal(restored.title, first.title);
+  assert.equal(restored.history.length, 3);
+  assert.equal((await ctx.api("unpublish", restored)).status, 200);
+  assert.equal(await (await ctx.get("/about")).text(), render("/about"));
+  const bad = ctx.site.read("/");
+  bad.attributes[bad.attrLabels.indexOf("Link")] = "javascript:alert(1)";
+  assert.throws(() => ctx.site.save(bad));
+});

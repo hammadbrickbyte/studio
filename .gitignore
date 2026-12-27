@@ -8,3 +8,8 @@ dist/
 .DS_Store
 .site/
 .site
+
+.site-stage-*/
+.site-backup-*/
+.sync-lock/
+private/

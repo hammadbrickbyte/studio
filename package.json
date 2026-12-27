@@ -12,7 +12,9 @@
     "test": "node --test",
     "site:sync": "node server/sync.js",
     "prebuild": "node server/sync.js --ensure",
-    "pretest": "node server/sync.js --ensure"
+    "pretest": "node server/sync.js --ensure",
+    "prestart": "node server/sync.js --check",
+    "check": "prettier --check server src test"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^6.0.1",
@@ -22,15 +24,18 @@
     "express": "^5.3.0",
     "express-rate-limit": "^8.7.6",
     "helmet": "^9.0.0",
+    "image-size": "^2.4.0",
     "lucide-react": "^1.96.0",
     "marked": "^18.4.4",
     "parse5": "^8.1.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "sanitize-html": "^2.19.0",
+    "svix": "^2.11.2",
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "playwright": "^1.66.1",
     "prettier": "^3.10.3",
     "vite": "^8.4.6"
   }
