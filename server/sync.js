@@ -3,10 +3,11 @@ import { existsSync, renameSync, mkdirSync, rmdirSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 export const revision = "1a40578a94f4c4ed811052852eec9c71df9f162c";
 const remote = "https://github.com/hammadbrickbyte/aurelium.git";
-function run(cmd, args) {
+function run(cmd, args, cwd) {
   const { PATH, HOME, GIT_SSL_CAINFO, HTTPS_PROXY, NO_PROXY, SSL_CERT_FILE } =
     process.env;
   return execFileSync(cmd, args, {
+    cwd,
     encoding: "utf8",
     env: {
       PATH,
@@ -43,7 +44,7 @@ if (import.meta.main) {
       run("git", ["-C", dir, "fetch", "--depth=1", "origin", revision]);
       run("git", ["-C", dir, "checkout", "--detach", revision]);
       if (!trusted(dir)) throw Error("Source verification failed");
-      run(process.execPath, ["--test", dir + "/tests/site.test.mjs"]);
+      run(process.execPath, ["--test", "tests/site.test.mjs"], dir);
       const backup = ".site-backup-" + Date.now();
       if (existsSync(".site")) renameSync(".site", backup);
       try {

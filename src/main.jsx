@@ -2,6 +2,7 @@ import React, { useState, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import {
   LayoutDashboard,
+  Library,
   Files,
   Mail,
   ChartNoAxesCombined,
@@ -32,13 +33,23 @@ import {
   notify,
 } from "./ui";
 import { Reports } from "./reports";
-import { PageEditor, Writing } from "./editor";
+import { Sync } from "./sync";
+const PageEditor = React.lazy(() =>
+  import("./editor").then((m) => ({ default: m.PageEditor })),
+);
+const Writing = React.lazy(() =>
+  import("./editor").then((m) => ({ default: m.Writing })),
+);
 import { Marketing, Settings, Consent, Clarity } from "./tools";
 import "@fontsource-variable/inter";
 import "./style.css";
 const routes = {
   overview: ["Overview", LayoutDashboard],
   pages: ["Website pages", Files],
+  sync: ["Source sync", RefreshCw],
+  templates: ["Templates", Library],
+  automations: ["Automations", Workflow],
+  activity: ["Activity", Activity],
   editor: ["AI editor", Sparkles],
   reports: ["Google reports", ChartNoAxesCombined],
   clarity: ["Microsoft Clarity", Activity],
@@ -48,9 +59,16 @@ const routes = {
   integrations: ["Integrations", Plug],
 };
 const groups = [
-  ["Workspace", "overview", "pages", "editor"],
+  ["Workspace", "overview", "pages", "sync", "editor"],
   ["Analytics", "reports", "clarity"],
-  ["Email marketing", "campaigns", "audience"],
+  [
+    "Email marketing",
+    "campaigns",
+    "audience",
+    "templates",
+    "automations",
+    "activity",
+  ],
   ["Settings", "mcp", "integrations"],
 ];
 function Brand() {
@@ -99,18 +117,33 @@ function Login({ reload }) {
   );
 }
 function Pages() {
-  const [items, reload, error] = useData("pages");
   const [q, search] = useState(""),
+    [query, debounce] = useState(""),
+    [type, kind] = useState(""),
+    [sort, order] = useState("Recent"),
     [lang, language] = useState(""),
     [status, filter] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => debounce(q), 220);
+    return () => clearTimeout(t);
+  }, [q]);
+  const [items, reload, error] = useData(
+    "pages?q=" + encodeURIComponent(query),
+  );
   const filtered = items
     ?.filter(
       (p) =>
+        (!type || p.type === type) &&
         (!lang || lang === p.lang) &&
-        (!status || status === p.status) &&
-        (p.title + " " + p.path).toLowerCase().includes(q.toLowerCase()),
+        (status ? p.status === status : p.status !== "Archived"),
     )
-    .sort((a, b) => (b.updated || 0) - (a.updated || 0));
+    .sort((a, b) =>
+      sort === "Title"
+        ? a.title.localeCompare(b.title)
+        : sort === "URL"
+          ? a.path.localeCompare(b.path)
+          : (b.updated || 0) - (a.updated || 0),
+    );
   return (
     <>
       <Heading
@@ -136,7 +169,8 @@ function Pages() {
           <label className="search">
             <Search size={17} />
             <input
-              placeholder="Search by title or URL"
+              aria-label="Search pages"
+              placeholder="Title, URL or copy"
               value={q}
               onChange={(e) => search(e.target.value)}
             />
@@ -159,13 +193,61 @@ function Pages() {
             onChange={(e) => filter(e.target.value)}
           >
             <option value="">All statuses</option>
-            {["Synced", "Draft", "Published"].map((t) => (
+            {[
+              "Synced",
+              "Draft",
+              "Published",
+              "Pending changes",
+              "Conflict",
+              "Scheduled",
+              "Failed",
+              "Archived",
+              "Removed",
+            ].map((t) => (
               <option key={t}>{t}</option>
             ))}
           </select>
+          <select
+            aria-label="Page type"
+            value={type}
+            onChange={(e) => kind(e.target.value)}
+          >
+            <option value="">All types</option>
+            {[
+              "Standard",
+              "Guide",
+              "Landing",
+              "Service",
+              "Case study",
+              "Policy",
+            ].map((t) => (
+              <option key={t}>{t}</option>
+            ))}
+          </select>
+          <select
+            aria-label="Sort"
+            value={sort}
+            onChange={(e) => order(e.target.value)}
+          >
+            {["Recent", "Title", "URL"].map((t) => (
+              <option key={t}>{t}</option>
+            ))}
+          </select>
+          <button
+            className="bare"
+            onClick={() => {
+              search("");
+              language("");
+              kind("");
+              filter("");
+              order("Recent");
+            }}
+          >
+            Clear filters
+          </button>
         </div>
         {items ? (
-          <Table key={q + lang + status} items={filtered} />
+          <Table key={query + lang + status + type + sort} items={filtered} />
         ) : (
           <Empty>{error}</Empty>
         )}
@@ -177,6 +259,42 @@ function App() {
   const [status, reload, error, setStatus] = useData("status");
   const [hash, go] = useState(location.hash);
   const [open, toggle] = useState(false);
+  const [expired, expire] = useState(false),
+    [offline, disconnect] = useState(!navigator.onLine);
+  const menu = React.useRef(null),
+    work = React.useRef(null);
+  useEffect(() => {
+    const change = () => disconnect(!navigator.onLine);
+    window.addEventListener("online", change);
+    window.addEventListener("offline", change);
+  }, []);
+  useEffect(() => {
+    if (!open || !menu.current || innerWidth > 950) return;
+    const main = work.current,
+      button = document.querySelector("[aria-label='Toggle navigation']");
+    main.inert = true;
+    menu.current.querySelector("a").focus();
+    const key = (e) => {
+      if (e.key === "Escape") toggle(false);
+      if (e.key !== "Tab") return;
+      const links = [...menu.current.querySelectorAll("a,button")];
+      const first = links[0],
+        last = links.at(-1);
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener("keydown", key);
+    return () => {
+      main.inert = false;
+      button?.focus();
+      window.removeEventListener("keydown", key);
+    };
+  }, [open]);
   const [toast, setToast] = useState(null);
   useEffect(() => {
     const change = () => {
@@ -184,7 +302,7 @@ function App() {
       toggle(false);
       window.scrollTo(0, 0);
     };
-    const logout = () => setStatus(false);
+    const logout = () => expire(true);
     let timer;
     const show = (e) => {
       clearTimeout(timer);
@@ -214,10 +332,17 @@ function App() {
         return <PageEditor status={status} path={args.get("path")} />;
       case "editor":
         return <Writing id={args.get("id")} status={status} />;
+      case "sync":
+        return <Sync />;
+      case "templates":
+        return <Writing status={status} />;
+      case "automations":
+      case "activity":
       case "campaigns":
       case "audience":
         return (
           <Marketing
+            section={section}
             audience={section === "audience"}
             draft={args.get("draft")}
             status={status}
@@ -235,7 +360,7 @@ function App() {
   };
   return (
     <div className={open ? "app toggled" : "app"}>
-      <aside className="sidebar">
+      <aside className="sidebar" ref={menu}>
         <Brand />
         <a
           className="site"
@@ -259,6 +384,7 @@ function App() {
                 <a
                   className={active === k ? "active" : ""}
                   key={k}
+                  aria-current={active === k ? "page" : undefined}
                   href={"#" + k}
                 >
                   <Icon size={18} />
@@ -269,10 +395,12 @@ function App() {
           </nav>
         ))}
         <footer>
-          <div className="avatar">HA</div>
+          <div className="avatar">
+            <Users size={16} />
+          </div>
           <div className="grow">
-            <b>Hammad</b>
-            <small>Workspace owner</small>
+            <b>{status.demo ? "Local demo" : "Owner"}</b>
+            <small>Aurelium Studio</small>
           </div>
           {!status.demo && (
             <Button
@@ -287,7 +415,7 @@ function App() {
         </footer>
       </aside>
       {open && <div className="veil" onClick={() => toggle(false)} />}
-      <div className="work">
+      <div ref={work} className="work">
         <header>
           <button
             className="bare"
@@ -313,12 +441,24 @@ function App() {
             <Plug size={18} />
           </a>
         </header>
-        <main key={hash}>{content()}</main>
+        {offline && (
+          <p className="notice" role="alert">
+            Offline. Keep this tab open until your changes are saved.
+          </p>
+        )}
+        <main key={hash}>
+          <React.Suspense fallback={<Empty />}>{content()}</React.Suspense>
+        </main>
+        {expired && <Login reload={() => expire(false)} />}
       </div>
       {toast && (
         <div role="status" className={"toast " + (toast.error ? "error" : "")}>
           {toast.message}
-          <button className="bare" onClick={() => setToast(null)}>
+          <button
+            aria-label="Dismiss notification"
+            className="bare"
+            onClick={() => setToast(null)}
+          >
             <X size={16} />
           </button>
         </div>

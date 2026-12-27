@@ -8,6 +8,7 @@ import {
   Upload,
   Sparkles,
   Save,
+  Quote,
   Bold,
   Italic,
   Heading2,
@@ -25,6 +26,7 @@ import {
   Search,
 } from "lucide-react";
 import {
+  confirmAction,
   Button,
   Heading,
   Empty,
@@ -37,11 +39,25 @@ import {
   pageUrl,
 } from "./ui";
 
-function Ai({ status, text, apply, close }) {
+function Ai({ status, text, apply, insert, close }) {
   const [instruction, set] = useState(""),
     [result, out] = useState("");
-  const generate = async () =>
-    out((await api("ai", { instruction, text })).html);
+  const controller = React.useRef(null);
+  const [busy, pending] = useState(false),
+    [error, fail] = useState("");
+  useEffect(() => () => controller.current?.abort(), []);
+  const generate = async () => {
+    const c = (controller.current = new AbortController());
+    pending(true);
+    fail("");
+    try {
+      out((await api("ai", { instruction, text }, "POST", c.signal)).html);
+    } catch (e) {
+      fail(c.signal.aborted ? "Cancelled" : e.message);
+    } finally {
+      pending(false);
+    }
+  };
   return (
     <Modal title="AI writing assistant" close={close}>
       <div className="stack">
@@ -57,7 +73,16 @@ function Ai({ status, text, apply, close }) {
             "Shorten",
             "Fix grammar",
             "Write a call to action",
-            "Translate to German",
+            "Expand",
+            "Match the brand voice",
+            "Localize for…",
+            "SEO title",
+            "Meta description",
+            "FAQs",
+            "Article outline",
+            "Subject lines",
+            "Email body",
+            "Draft from a brief",
           ].map((p) => (
             <button key={p} onClick={() => set(p)}>
               {p}
@@ -74,8 +99,17 @@ function Ai({ status, text, apply, close }) {
           />
         </label>
         <small>
-          {text.length} characters of source text will be shared with OpenAI.
+          Only your instructions and the following {text.length} characters will
+          be shared with OpenAI. Remove private information first.
         </small>
+        <details>
+          <summary>Original text</summary>
+          <p className="result">{text || "No source text"}</p>
+        </details>
+        {error && <p role="alert">{error}</p>}
+        {busy && (
+          <button onClick={() => controller.current.abort()}>Cancel</button>
+        )}
         <Button
           primary
           icon={Sparkles}
@@ -90,6 +124,24 @@ function Ai({ status, text, apply, close }) {
               className="result"
               dangerouslySetInnerHTML={{ __html: result }}
             />
+            <div className="row">
+              <button onClick={close}>Discard</button>
+              <Button
+                action={() => navigator.clipboard.writeText(plain(result))}
+              >
+                Copy
+              </Button>
+              {insert && (
+                <button
+                  onClick={() => {
+                    insert(result);
+                    close();
+                  }}
+                >
+                  Insert
+                </button>
+              )}
+            </div>
             <Button
               action={() => {
                 apply(result);
@@ -105,8 +157,11 @@ function Ai({ status, text, apply, close }) {
     </Modal>
   );
 }
+const plain = (html) =>
+  new DOMParser().parseFromString(html, "text/html").body.textContent;
 function Rich({ value, change, status }) {
   const [ai, ask] = useState(null);
+  const [url, link] = useState(null);
   const editor = useEditor({
     extensions: [StarterKit.configure({ link: { openOnClick: false } })],
     content: value,
@@ -119,6 +174,7 @@ function Rich({ value, change, status }) {
   }, [value, editor]);
   if (!editor) return null;
   const tools = [
+    [Quote, "blockquote", "toggleBlockquote"],
     [Bold, "bold", "toggleBold"],
     [Italic, "italic", "toggleItalic"],
     [Underline, "underline", "toggleUnderline"],
@@ -135,6 +191,7 @@ function Rich({ value, change, status }) {
         from === to
           ? editor.getText()
           : editor.state.doc.textBetween(from, to, " "),
+      insert: (html) => editor.chain().focus().insertContentAt(to, html).run(),
       apply: (html) =>
         from === to
           ? editor.commands.setContent(html)
@@ -157,16 +214,7 @@ function Rich({ value, change, status }) {
         <button
           title="Edit link"
           className="bare"
-          onClick={() => {
-            const href = prompt(
-              "Link URL (clear to remove)",
-              editor.getAttributes("link").href || "https://",
-            );
-            if (href !== null) {
-              const chain = editor.chain().focus().extendMarkRange("link");
-              href ? chain.setLink({ href }).run() : chain.unsetLink().run();
-            }
-          }}
+          onClick={() => link(editor.getAttributes("link").href || "https://")}
         >
           <Link size={16} />
         </button>
@@ -175,10 +223,33 @@ function Rich({ value, change, status }) {
           Ask AI
         </Button>
       </div>
+      {url !== null && (
+        <Modal title="Edit link" close={() => link(null)}>
+          <label>
+            URL
+            <input value={url} onChange={(e) => link(e.target.value)} />
+          </label>
+          <button
+            disabled={
+              !!url && !/^(https?:\/\/[^/]+|mailto:.+|\/(?!\/)|#.+)/i.test(url)
+            }
+            onClick={() => {
+              const chain = editor.chain().focus().extendMarkRange("link");
+              url
+                ? chain.setLink({ href: url }).run()
+                : chain.unsetLink().run();
+              link(null);
+            }}
+          >
+            {url ? "Apply link" : "Remove link"}
+          </button>
+        </Modal>
+      )}
       <EditorContent editor={editor} />
       <small>
-        {editor.getText().split(/\s+/).filter(Boolean).length} words · Select
-        text to edit just that passage with AI
+        {editor.getText().split(/\s+/).filter(Boolean).length} words ·{" "}
+        {Math.ceil(editor.getText().split(/\s+/).length / 220)} min read ·
+        Select text to edit just that passage with AI
       </small>
       {ai && <Ai {...ai} status={status} close={() => ask(null)} />}
     </div>
@@ -191,12 +262,13 @@ function useDirty(dirty) {
       e.preventDefault();
       e.returnValue = true;
     }
-    function stay(e) {
-      if (
-        e.target.closest('a[href^="#"]') &&
-        !confirm("Discard your unsaved edits?")
-      )
+    async function stay(e) {
+      const a = e.target.closest('a[href^="#"]');
+      if (a) {
         e.preventDefault();
+        if (await confirmAction("Discard unsaved edits and leave this page?"))
+          location.hash = a.hash;
+      }
     }
     window.addEventListener("beforeunload", unload);
     document.addEventListener("click", stay);
@@ -219,7 +291,9 @@ export function Writing({ id, status }) {
     return (
       <>
         <Heading
-          title="AI editor"
+          title={
+            location.hash === "#templates" ? "Email templates" : "AI editor"
+          }
           sub="Write and refine copy for your pages and emails."
         >
           <a href="#editor?id=new" className="btn primary">
@@ -316,7 +390,7 @@ export function Writing({ id, status }) {
           {saved && (
             <Button
               action={async () => {
-                if (confirm("Delete this draft and its history?")) {
+                if (await confirmAction("Delete this draft and its history?")) {
                   await api("drafts/" + id, null, "DELETE");
                   location.hash = "editor";
                 }
@@ -346,67 +420,451 @@ export function Writing({ id, status }) {
     </>
   );
 }
+const endpoint = (p) => "page?path=" + encodeURIComponent(p);
+const slugify = (s) =>
+  s
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
 function New({ start }) {
-  const [slug, set] = useState(""),
-    [lang, choose] = useState("en");
-  const path = (lang === "en" ? "" : "/" + lang) + "/" + slug;
-  const draft = new URLSearchParams(location.hash.split("?")[1]).get("draft");
+  const query = new URLSearchParams(location.hash.split("?")[1]),
+    draft = query.get("draft");
+  const [form, set] = useState({
+    lang: query.get("lang") || "en",
+    title: "",
+    slug: "",
+    type: "Standard",
+    group: "",
+    parent: "",
+    copy: query.get("copy") || "",
+  });
+  const [all] = useData("pages"),
+    [error, fail] = useState(""),
+    [manual, custom] = useState(false);
+  const path =
+    (form.lang === "en" ? "" : "/" + form.lang) +
+    "/" +
+    [form.parent, form.slug].filter(Boolean).join("/");
+  const field = (key, label, options) => {
+    const props = {
+      value: form[key],
+      onChange: (e) => {
+        let value = e.target.value;
+        if (key === "slug") custom(true);
+        set({
+          ...form,
+          [key]: value,
+          ...(key === "title" && !manual ? { slug: slugify(value) } : {}),
+          ...(key === "lang" ? { copy: "" } : {}),
+        });
+        fail("");
+      },
+    };
+    return (
+      <label>
+        {label}
+        {options ? (
+          <select {...props}>
+            {options.map(([k, v]) => (
+              <option key={k} value={k}>
+                {v}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <input {...props} />
+        )}
+      </label>
+    );
+  };
+  const create = async () => {
+    try {
+      const d = await api(endpoint(path));
+      if (d.version || d.existing) throw Error("That URL already exists.");
+      if (d.lang !== form.lang) throw Error("Set the prefix using Language.");
+      if (draft) d.html = (await api("drafts/" + draft)).html;
+      if (form.copy) {
+        const copy = await api(endpoint(form.copy));
+        if (copy.lang !== d.lang)
+          throw Error("Duplicate within the same language.");
+        d.html = copy.html;
+        d.desc = copy.desc;
+        d.sections = [
+          ...copy.fields
+            .filter((v, i) => /^h[23]$|^p$/.test(copy.labels[i]))
+            .map((text, i) => ({ kind: "Paragraph", text })),
+          ...copy.sections,
+        ];
+        if (d.sections.length > 100)
+          throw Error("This page is too long to duplicate as sections.");
+      } else
+        d.sections = {
+          Standard: [],
+          Landing: ["Heading", "Paragraph", "CTA"],
+          Guide: ["Heading", "Paragraph", "List", "FAQ"],
+          Service: ["Paragraph", "FAQ", "CTA"],
+        }[form.type].map((kind) => ({
+          kind,
+          text: "",
+          url: (d.lang === "en" ? "" : "/" + d.lang) + "/contact",
+          answer: "",
+        }));
+      start({ ...d, title: form.title, group: form.group, type: form.type });
+    } catch (e) {
+      fail(e.message);
+    }
+  };
   return (
     <section className="box pad stack limited">
-      <h2>Choose a URL</h2>
-      <label>
-        Language
-        <select value={lang} onChange={(e) => choose(e.target.value)}>
-          {Object.entries(languages).map(([k, v]) => (
-            <option key={k} value={k}>
-              {v}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Page slug
-        <input
-          placeholder="services/design"
-          value={slug}
-          onChange={(e) =>
-            set(e.target.value.toLowerCase().replaceAll(" ", "-"))
-          }
-        />
-      </label>
-      <small>aureliumstudio.com{path}</small>
+      <h2>Page setup</h2>
+      <div className="cards">
+        {field("lang", "Language", Object.entries(languages))}
+        {field(
+          "type",
+          "Template",
+          ["Standard", "Landing", "Guide", "Service"].map((v) => [v, v]),
+        )}
+      </div>
+      {field("title", "Page title")}
+      {field("copy", "Copy body text and sections from", [
+        ["", "Start with the selected template"],
+        ...(all || [])
+          .filter((p) => p.lang === form.lang)
+          .map((p) => [p.path, p.path]),
+      ])}
+      <div className="cards">
+        {field("parent", "Parent path without leading /")}
+        {field("slug", "Page slug")}
+      </div>
+      <code>https://aureliumstudio.com{path}</code>
+      {field("group", "Translation group (optional shared slug)")}
+      {error && (
+        <p className="notice" role="alert">
+          {error}
+        </p>
+      )}
       <Button
         primary
-        disabled={!/^[a-z0-9-]+(\/[a-z0-9-]+)*$/.test(slug)}
-        action={async () => {
-          const data = await api("page?path=" + encodeURIComponent(path));
-          if (data.existing || data.version)
-            throw Error("This URL already exists. Choose another.");
-          if (data.lang !== lang)
-            throw Error("Use the language selector to set a prefix.");
-          if (draft) {
-            const d = await api("drafts/" + draft);
-            data.html = d.html;
-            data.title = d.title;
-          }
-          start(data);
-        }}
+        disabled={!form.title.trim() || !form.slug}
+        action={create}
       >
-        Continue
+        Continue to editor
       </Button>
     </section>
   );
 }
-export function PageEditor({ path, status }) {
-  const [loaded, , err, setLoaded] = useData(
-    path ? "page?path=" + encodeURIComponent(path) : null,
+function Sections({ items, set }) {
+  const [picker, pick] = useState(null),
+    [q, find] = useState("");
+  const [media] = useData(picker === null ? null : "media");
+  const patch = (i, x) =>
+    set(items.map((v, j) => (i === j ? { ...v, ...x } : v)));
+  const move = (i, j) => {
+    const next = [...items];
+    next.splice(j, 0, ...next.splice(i, 1));
+    set(next);
+  };
+  return (
+    <section className="box pad stack">
+      <h2>Sections</h2>
+      {items.map((b, i) => (
+        <div key={i} className="sectionEdit stack">
+          <div className="between">
+            <b>
+              {i + 1} · {b.kind}
+            </b>
+            <div className="row">
+              <button disabled={!i} onClick={() => move(i, i - 1)}>
+                Up
+              </button>
+              <button
+                disabled={i === items.length - 1}
+                onClick={() => move(i, i + 1)}
+              >
+                Down
+              </button>
+              <button
+                onClick={() =>
+                  set([...items.slice(0, i), { ...b }, ...items.slice(i)])
+                }
+              >
+                Duplicate
+              </button>
+              <Button
+                action={async () => {
+                  if (await confirmAction("Remove this section?"))
+                    set(items.filter((_, j) => i !== j));
+                }}
+              >
+                Remove
+              </Button>
+            </div>
+          </div>
+          {b.kind === "Image" && (
+            <>
+              <button onClick={() => pick(i)}>Choose image</button>
+              {b.url && <img width="180" src={b.url} alt={b.text} />}
+            </>
+          )}
+          <label>
+            {{
+              FAQ: "Question",
+              Image: "Alt text",
+              List: "One item per line",
+              CTA: "Button label",
+            }[b.kind] || b.kind}
+            <textarea
+              value={b.text}
+              onChange={(e) => patch(i, { text: e.target.value })}
+            />
+          </label>
+          {b.kind === "CTA" && (
+            <label>
+              Destination
+              <input
+                value={b.url}
+                onChange={(e) => patch(i, { url: e.target.value })}
+              />
+            </label>
+          )}
+          {b.kind === "FAQ" && (
+            <label>
+              Answer
+              <textarea
+                value={b.answer}
+                onChange={(e) => patch(i, { answer: e.target.value })}
+              />
+            </label>
+          )}
+        </div>
+      ))}
+      <select
+        aria-label="Add section"
+        value=""
+        onChange={(e) =>
+          set([
+            ...items,
+            { kind: e.target.value, text: "", answer: "", url: "" },
+          ])
+        }
+      >
+        <option value="" disabled>
+          Add section…
+        </option>
+        {["Heading", "Paragraph", "Quote", "List", "FAQ", "CTA", "Image"].map(
+          (k) => (
+            <option key={k}>{k}</option>
+          ),
+        )}
+      </select>
+      {picker !== null && (
+        <Modal title="Website media" close={() => pick(null)}>
+          <input
+            aria-label="Search media"
+            value={q}
+            placeholder="Search by filename"
+            onChange={(e) => find(e.target.value)}
+          />
+          <p>Optimized WebP · Images fit the content width without cropping.</p>
+          <div className="cards">
+            {media
+              ?.filter((m) => m.url.includes(q))
+              .map((m) => (
+                <button
+                  className="asset stack"
+                  key={m.url}
+                  onClick={() => {
+                    patch(picker, { url: m.url });
+                    pick(null);
+                  }}
+                >
+                  <img loading="lazy" width="155" src={m.url} alt={m.url} />
+                  {m.url.slice(8)}
+                  <small>
+                    {m.width} × {m.height} · {Math.ceil(m.bytes / 1024)} KB
+                    <br />
+                    {m.uses.length} source pages ·{" "}
+                    {m.uses.slice(0, 2).join(", ")}
+                  </small>
+                </button>
+              ))}
+          </div>
+        </Modal>
+      )}
+    </section>
   );
+}
+function Resolve({ doc, remote, apply }) {
+  const [choices, set] = useState({});
+  const original = doc.base || {},
+    merged = {
+      ...remote,
+      html: doc.html,
+      sections: doc.sections,
+      nav: doc.nav,
+      noindex: doc.noindex,
+      social: doc.social,
+      version: remote.version ?? doc.version,
+      conflict: false,
+    };
+  const rows = [];
+  function compare(label, old, local, next, assign) {
+    if (old === local || local === next) return;
+    const key = rows.length;
+    rows.push(
+      <div key={key} className="stack sectionEdit">
+        <b>{label}</b>
+        <small>Original · {old ?? "Unknown"}</small>
+        <p>Upstream · {next ?? "Block removed"}</p>
+        <p>Local · {local}</p>
+        <div className="row">
+          <button onClick={() => set({ ...choices, [key]: local })}>
+            Keep mine
+          </button>
+          <button onClick={() => set({ ...choices, [key]: next ?? "" })}>
+            Accept upstream
+          </button>
+        </div>
+        <label>
+          Merged value
+          <textarea
+            value={choices[key] ?? local}
+            onChange={(e) => set({ ...choices, [key]: e.target.value })}
+          />
+        </label>
+      </div>,
+    );
+    assign(choices[key] ?? local);
+  }
+  for (const k of ["title", "desc"])
+    compare(k, original[k], doc[k], remote[k], (v) => (merged[k] = v));
+  for (const k of ["fields", "attributes"]) {
+    merged[k] = [...remote[k]];
+    doc[k].forEach((v, i) => {
+      const j =
+        k === "fields" && original.keys
+          ? remote.keys.indexOf(original.keys[i])
+          : i;
+      compare(k + " " + (i + 1), original[k]?.[i], v, remote[k][j], (value) => {
+        if (j >= 0 && j < remote[k].length) merged[k][j] = value;
+        else if (value)
+          merged.sections = [
+            ...merged.sections,
+            { kind: "Paragraph", text: value },
+          ];
+      });
+    });
+  }
+  return (
+    <section className="box pad stack">
+      <h2>Resolve changes</h2>
+      <p>
+        Review each local edit. Retained text from removed blocks becomes a
+        paragraph.
+      </p>
+      {rows}
+      <button onClick={() => apply(merged)}>
+        Use reviewed values in draft
+      </button>
+    </section>
+  );
+}
+export function PageEditor({ path, status }) {
+  const [loaded, , err, setLoaded] = useData(path ? endpoint(path) : null);
   const [edit, set] = useState(null),
     [ai, ask] = useState(null),
-    [preview, show] = useState(null),
-    [q, find] = useState("");
-  const data = edit || loaded;
+    [modal, show] = useState(""),
+    [q, find] = useState(""),
+    [tab, select] = useState("Content"),
+    [width, size] = useState("100%"),
+    [review, inspect] = useState(null),
+    [due, when] = useState(""),
+    [busy, pending] = useState(false),
+    [error, fail] = useState(""),
+    [remote, conflict] = useState(null),
+    [past, undo] = useState([]),
+    [future, redo] = useState([]),
+    [prior, compare] = useState(null);
+  const data = edit || loaded,
+    lock = React.useRef(false),
+    autoPreview = React.useRef(location.hash.includes("&preview=1"));
+  const [ref] = useData(data?.reference ? endpoint(data.reference.path) : null);
   useDirty(!!edit);
+  const update = (patch) => {
+    undo((p) => [...p.slice(-39), data]);
+    redo([]);
+    set({ ...data, ...patch });
+    fail("");
+    inspect(null);
+  };
+  const save = async (auto = false) => {
+    if (lock.current || !edit || data.conflict || remote) return;
+    lock.current = true;
+    pending(true);
+    try {
+      const saved = await api("page", data);
+      setLoaded(saved);
+      set((v) =>
+        v === data
+          ? null
+          : {
+              ...v,
+              version: saved.version,
+              history: saved.history,
+              job: saved.job,
+            },
+      );
+      fail("");
+      if (!auto) notify("Draft saved");
+      if (!path) location.hash = pageUrl(data.path);
+    } catch (e) {
+      fail(e.message);
+      if (e.status === 409 && path) conflict(await api(endpoint(path)));
+    } finally {
+      lock.current = false;
+      pending(false);
+    }
+  };
+  const preview = async (mode) => {
+    const r = await api("preview", data);
+    inspect(r);
+    show(mode);
+  };
+  useEffect(() => {
+    if (loaded && autoPreview.current) {
+      autoPreview.current = false;
+      preview("Preview").catch((e) => fail(e.message));
+    }
+  }, [loaded]);
+  useEffect(() => {
+    if (!data) return;
+    const key = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        save();
+      }
+    };
+    window.addEventListener("keydown", key);
+    const timer =
+      path &&
+      edit &&
+      !error &&
+      !remote &&
+      !busy &&
+      !data.conflict &&
+      !data.removed &&
+      !data.job &&
+      !data.archived &&
+      data.title.trim()
+        ? setTimeout(() => save(true), 2400)
+        : null;
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("keydown", key);
+    };
+  }, [data, busy, error, remote]);
   if (!data)
     return path ? (
       <Empty>{err}</Empty>
@@ -416,50 +874,73 @@ export function PageEditor({ path, status }) {
         <New start={set} />
       </>
     );
-  const update = (patch) => set({ ...data, ...patch });
-  const field = (i, value) =>
-    update({ fields: data.fields.map((v, j) => (i === j ? value : v)) });
-  const save = async () => {
-    const saved = await api("page", data);
-    setLoaded(saved);
-    set(null);
-    notify("Page draft saved");
-    if (!path) location.hash = pageUrl(data.path);
-  };
   const release = async (action) => {
-    if (
-      !confirm(
-        action === "publish"
-          ? "Publish this saved version to the connected website?"
-          : "Remove this published version and fall back to the source site?",
-      )
-    )
-      return;
-    const result = await api(action, { path, version: data.version });
-    setLoaded(result);
-    notify(action === "publish" ? "Version published" : "Publication removed");
-  };
-  const restore = async (id) => {
-    if (!id) return;
-    const previous =
-      id === "source"
-        ? await api("source?path=" + encodeURIComponent(path))
-        : await api("page?path=" + encodeURIComponent(path) + "&id=" + id);
-    set({
-      ...data,
-      ...previous,
+    const result = await api(action, {
+      path,
       version: data.version,
-      conflict: previous.conflict || false,
+      stamp: data.reference?.stamp,
+      live: data.live,
+      due: new Date(due).getTime(),
     });
+    setLoaded(result);
+    show("");
+    notify(action === "publish" ? "Website response verified" : "Page updated");
+  };
+  const step = (from, a, to, b) => {
+    a(from.slice(0, -1));
+    b([...to, data]);
+    set({
+      ...from.at(-1),
+      version: data.version,
+      live: data.live,
+      history: data.history,
+    });
+    inspect(null);
   };
   const textAi = (text, apply) =>
     ask({
       text,
-      apply: (html) =>
-        apply(
-          new DOMParser().parseFromString(html, "text/html").body.textContent,
-        ),
+      apply: (html) => apply(plain(html)),
+      insert: (html) => apply(text + " " + plain(html)),
     });
+  const change = (name, i, v) =>
+    update({ [name]: data[name].map((old, j) => (i === j ? v : old)) });
+  const headings = data.labels
+    .map((l, i) => (/^h[1-6]$/.test(l) ? i : -1))
+    .filter((i) => i !== -1);
+  const actionsDisabled =
+    busy || !!edit || !data.version || data.conflict || data.removed;
+  const changed = [
+    "title",
+    "desc",
+    "social",
+    "html",
+    "fields",
+    "attributes",
+    "sections",
+    "noindex",
+    "nav",
+  ].filter((k) => JSON.stringify(data[k]) !== JSON.stringify(data.base?.[k]));
+  const seo = review && (
+    <div className="stack">
+      <p>
+        {review.missing} images with empty or missing alt text ·{" "}
+        {review.links.length} unresolved internal paths
+      </p>
+      {review.links.map((x) => (
+        <code key={x}>{x}</code>
+      ))}
+      <small>
+        JSON-LD parsed · Alternates {review.alternates.join(", ") || "None"}
+      </small>
+      <details>
+        <summary>Heading outline</summary>
+        {review.headings.map((h, i) => (
+          <p key={i}>{h}</p>
+        ))}
+      </details>
+    </div>
+  );
   return (
     <>
       <a className="link" href="#pages">
@@ -467,29 +948,32 @@ export function PageEditor({ path, status }) {
         Website pages
       </a>
       <Heading
-        title={data.path}
+        title={data.title || "Untitled page"}
         sub={
-          languages[data.lang] +
-          " · " +
-          (edit
-            ? "Unsaved changes"
-            : data.live
-              ? "Published version " + data.live
-              : data.version
-                ? "Draft"
-                : "Synced from Aurelium")
+          <>
+            <code>{data.path}</code> · {languages[data.lang]} ·{" "}
+            {busy
+              ? "Saving…"
+              : edit
+                ? "Unsaved changes"
+                : data.live === data.version
+                  ? "Published"
+                  : data.version
+                    ? "Saved draft #" + data.version
+                    : "Synced"}{" "}
+            {data.live && data.version !== data.live
+              ? "· Published #" + data.live
+              : ""}
+          </>
         }
       >
-        <Button
-          icon={Eye}
-          action={async () => show((await api("preview", data)).html)}
-        >
+        <Button icon={Eye} action={() => preview("Preview")}>
           Preview
         </Button>
         <Button
           icon={Save}
-          disabled={data.conflict || !data.title.trim()}
-          action={save}
+          disabled={!edit || busy || data.conflict || !!remote || data.removed}
+          action={() => save()}
         >
           Save draft
         </Button>
@@ -497,136 +981,492 @@ export function PageEditor({ path, status }) {
           icon={Upload}
           primary
           disabled={
-            !!edit ||
-            !data.version ||
-            data.conflict ||
-            data.live === data.version
+            actionsDisabled ||
+            data.live === data.version ||
+            data.archived ||
+            !!(data.approval && data.approval !== "Approved")
           }
-          action={() => release("publish")}
+          action={() => preview("Review publication")}
         >
           Publish
         </Button>
       </Heading>
-      {data.conflict && (
-        <p className="notice">
-          The Aurelium source changed. Copy your edits and load the current
-          source below before saving.
+      {error && (
+        <p role="alert" className="notice">
+          {error}
         </p>
       )}
-      <div className="box pad stack">
-        <div className="between">
-          <h2>Page details</h2>
-          <div className="row">
-            {data.version > 0 && (
-              <select
-                aria-label="Restore version"
-                value=""
-                onChange={(e) =>
-                  restore(e.target.value).catch((e) => notify(e.message, true))
-                }
-              >
-                <option value="">Restore version</option>
-                <option value="source">Current source</option>
-                {data.history.map((v) => (
-                  <option key={v.id} value={v.id}>
-                    #{v.id} · {date(v.created)}
-                  </option>
-                ))}
-              </select>
-            )}
-            {data.live && (
-              <Button disabled={!!edit} action={() => release("unpublish")}>
-                Unpublish
-              </Button>
-            )}
-          </div>
-        </div>
-        <label>
-          Page title
-          <input
-            placeholder="Add a title"
-            value={data.title}
-            onChange={(e) => update({ title: e.target.value })}
-          />
-        </label>
-        <label>
-          Meta description
-          <div className="row">
-            <textarea
-              rows={2}
-              value={data.desc}
-              onChange={(e) => update({ desc: e.target.value })}
-            />
-            <Button
-              icon={Sparkles}
-              action={() =>
-                textAi(data.desc || data.title, (desc) => update({ desc }))
-              }
-            >
-              AI
-            </Button>
-          </div>
-        </label>
-      </div>
-      {!!data.fields.length && (
-        <div className="box pad stack">
-          <div className="between">
-            <h2>
-              Page copy <small>{data.fields.length} text blocks</small>
-            </h2>
-            <label className="search">
-              <Search size={16} />
-              <input
-                placeholder="Find text"
-                value={q}
-                onChange={(e) => find(e.target.value)}
-              />
-            </label>
-          </div>
-          <div className="blocks">
-            {data.fields.map(
-              (v, i) =>
-                v.toLowerCase().includes(q.toLowerCase()) && (
-                  <div key={i} className="block">
-                    <small>
-                      {data.labels[i]} · {i + 1}
-                    </small>
-                    <textarea
-                      aria-label={"Block " + (i + 1)}
-                      rows={Math.min(10, Math.ceil(v.length / 75) || 1)}
-                      value={v}
-                      onChange={(e) => field(i, e.target.value)}
-                    />
-                    <Button
-                      title="AI rewrite"
-                      icon={Sparkles}
-                      action={() => textAi(v, (out) => field(i, out))}
-                    />
-                  </div>
-                ),
-            )}
-          </div>
+      {data.removed && (
+        <p className="notice">
+          Removed upstream. Review this snapshot and duplicate the text to a new
+          URL.
+        </p>
+      )}
+      {data.job && (
+        <div className="notice between">
+          {data.job.state} · {date(data.job.due)} {data.job.reason}
+          <Button disabled={actionsDisabled} action={() => release("cancel")}>
+            Clear schedule
+          </Button>
         </div>
       )}
-      <section className="box stack pad">
-        <h2>{data.existing ? "Additional page content" : "Page content"}</h2>
-        <Rich
-          status={status}
-          value={data.html}
-          change={(html) => update({ html })}
+      {data.approval && (
+        <div className="between box pad">
+          {data.approval} · English source{" "}
+          <button onClick={() => select("Translate")}>Compare languages</button>
+        </div>
+      )}
+      {(remote || data.conflict) && !data.removed ? (
+        <Resolve
+          doc={remote ? { ...data, base: loaded } : data}
+          remote={
+            remote || { ...data, ...data.upstream, version: data.version }
+          }
+          apply={(v) => {
+            set(v);
+            conflict(null);
+            fail("");
+          }}
         />
-      </section>
-      {ai && <Ai {...ai} close={() => ask(null)} status={status} />}
-      {preview && (
-        <Modal wide title="Website preview" close={() => show(null)}>
-          <iframe
-            title="Website preview"
-            sandbox="allow-same-origin"
-            srcDoc={preview.replace(
-              "</head>",
-              "<style>[data-reveal],main,body{opacity:1!important;visibility:visible!important;transform:none!important}a,button,form{pointer-events:none!important}</style></head>",
+      ) : (
+        <div className="editGrid">
+          <section className="stack canvas">
+            <div className="box pad stack">
+              <div className="between">
+                <h2>Page content</h2>
+                <div className="row">
+                  <button
+                    title="Undo page edit"
+                    disabled={!past.length}
+                    onClick={() => step(past, undo, future, redo)}
+                  >
+                    <Undo2 size={16} />
+                  </button>
+                  <button
+                    title="Redo page edit"
+                    disabled={!future.length}
+                    onClick={() => step(future, redo, past, undo)}
+                  >
+                    <Redo2 size={16} />
+                  </button>
+                </div>
+              </div>
+              <label>
+                Page title
+                <input
+                  value={data.title}
+                  onChange={(e) => update({ title: e.target.value })}
+                />
+              </label>
+              {!!data.fields.length && (
+                <>
+                  <label className="search">
+                    <Search size={16} />
+                    <input
+                      aria-label="Find text"
+                      placeholder={
+                        "Search " + data.fields.length + " text blocks"
+                      }
+                      value={q}
+                      onChange={(e) => find(e.target.value)}
+                    />
+                  </label>
+                  <div className="blocks">
+                    {data.fields.map(
+                      (v, i) =>
+                        v.toLowerCase().includes(q.toLowerCase()) && (
+                          <div key={i} className="block" id={"block" + i}>
+                            <small>
+                              {{
+                                p: "Body",
+                                a: "Link",
+                                button: "Button",
+                                li: "List item",
+                              }[data.labels[i]] || data.labels[i]}{" "}
+                              · {i + 1}
+                            </small>
+                            <textarea
+                              aria-label={"Block " + (i + 1)}
+                              rows={Math.min(12, Math.ceil(v.length / 46) || 1)}
+                              className={
+                                /^h/.test(data.labels[i]) ? "headline" : ""
+                              }
+                              value={v}
+                              onChange={(e) =>
+                                change("fields", i, e.target.value)
+                              }
+                            />
+                            <Button
+                              icon={Sparkles}
+                              title="AI rewrite"
+                              action={() =>
+                                textAi(v, (out) => change("fields", i, out))
+                              }
+                            />
+                          </div>
+                        ),
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+            <section className="box pad stack">
+              <h2>{data.existing ? "Additional copy" : "Rich text"}</h2>
+              <Rich
+                status={status}
+                value={data.html}
+                change={(html) => update({ html })}
+              />
+            </section>
+            <Sections
+              items={data.sections}
+              set={(sections) => update({ sections })}
+            />
+          </section>
+          <aside className="box pad stack inspector">
+            <div className="row tabs">
+              {[
+                "Content",
+                "SEO",
+                "AI",
+                "History",
+                ...(ref ? ["Translate"] : []),
+              ].map((t) => (
+                <button
+                  key={t}
+                  className={tab === t ? "active" : "bare"}
+                  aria-pressed={tab === t}
+                  onClick={() => select(t)}
+                >
+                  {t}
+                </button>
+              ))}
+            </div>
+            {tab === "Content" && (
+              <>
+                <h2>Page details</h2>
+                <small>
+                  {data.type} · {languages[data.lang]} ·{" "}
+                  {data.revision?.slice(0, 7)}
+                </small>
+                {headings.length > 0 && (
+                  <details open>
+                    <summary>Outline · {headings.length}</summary>
+                    <div className="outline">
+                      {headings.map((i) => (
+                        <button
+                          className="bare"
+                          key={i}
+                          onClick={() => {
+                            find("");
+                            requestAnimationFrame(() =>
+                              document
+                                .querySelector("#block" + i + " textarea")
+                                ?.focus(),
+                            );
+                          }}
+                        >
+                          {data.fields[i]}
+                        </button>
+                      ))}
+                    </div>
+                  </details>
+                )}
+                {!!data.attributes.length && (
+                  <details>
+                    <summary>Links & image descriptions</summary>
+                    {data.attributes.map((v, i) => (
+                      <label key={i}>
+                        {data.attrLabels[i]} {i + 1}
+                        <input
+                          value={v}
+                          onChange={(e) =>
+                            change("attributes", i, e.target.value)
+                          }
+                        />
+                      </label>
+                    ))}
+                  </details>
+                )}
+                {!data.existing && (
+                  <>
+                    <label>
+                      Translation group
+                      <input
+                        value={data.group}
+                        onChange={(e) => update({ group: e.target.value })}
+                      />
+                    </label>
+                    <label className="row">
+                      <input
+                        type="checkbox"
+                        checked={data.nav}
+                        onChange={(e) => update({ nav: e.target.checked })}
+                      />
+                      Add to footer on publication
+                    </label>
+                  </>
+                )}
+                {path && (
+                  <a
+                    className="btn"
+                    href={
+                      "#new?lang=" +
+                      data.lang +
+                      "&copy=" +
+                      encodeURIComponent(path)
+                    }
+                  >
+                    Duplicate body
+                  </a>
+                )}
+                {data.live ? (
+                  <Button
+                    disabled={actionsDisabled}
+                    action={async () => {
+                      if (
+                        await confirmAction(
+                          "Remove the published snapshot and return to the source or a 404?",
+                        )
+                      )
+                        await release("unpublish");
+                    }}
+                  >
+                    Unpublish
+                  </Button>
+                ) : (
+                  !data.existing &&
+                  path && (
+                    <Button
+                      disabled={actionsDisabled || !!data.job}
+                      action={async () => {
+                        if (
+                          data.archived ||
+                          (await confirmAction(
+                            "Archive this unpublished page?",
+                          ))
+                        )
+                          await release(data.archived ? "restore" : "archive");
+                      }}
+                    >
+                      {data.archived ? "Restore page" : "Archive"}
+                    </Button>
+                  )
+                )}
+              </>
             )}
-          />
+            {tab === "SEO" && (
+              <>
+                <h2>Search preview</h2>
+                <code>https://aureliumstudio.com{data.path}</code>
+                <b className="snippet">{data.title}</b>
+                <p>{data.desc || "Add a description below."}</p>
+                <small>{data.title.length} title characters · URL locked</small>
+                <label>
+                  Meta description · {data.desc.length}
+                  <textarea
+                    rows={5}
+                    value={data.desc}
+                    onChange={(e) => update({ desc: e.target.value })}
+                  />
+                </label>
+                <label>
+                  Social title
+                  <input
+                    value={data.social}
+                    placeholder={data.title}
+                    onChange={(e) => update({ social: e.target.value })}
+                  />
+                </label>
+                <label className="row">
+                  <input
+                    type="checkbox"
+                    checked={data.noindex}
+                    onChange={(e) => update({ noindex: e.target.checked })}
+                  />
+                  Exclude from indexing
+                </label>
+                <Button action={() => preview("")}>Check SEO & links</Button>
+                {seo}
+              </>
+            )}
+            {tab === "AI" && (
+              <>
+                <h2>Writing assistant</h2>
+                <p>
+                  Use the sparkle beside a block to revise that passage. Review
+                  every suggestion before applying it.
+                </p>
+                {["title", "desc"].map((k) => (
+                  <Button
+                    key={k}
+                    icon={Sparkles}
+                    action={() =>
+                      textAi(data[k] || data.title, (v) => update({ [k]: v }))
+                    }
+                  >
+                    {k === "title" ? "Rewrite title" : "Write description"}
+                  </Button>
+                ))}
+              </>
+            )}
+            {tab === "History" && (
+              <>
+                <h2>Revision history</h2>
+                {[
+                  ...(data.existing ? [{ id: 0 }] : []),
+                  ...(data.history || []),
+                ].map((h) => (
+                  <Button
+                    key={h.id}
+                    action={async () =>
+                      compare(
+                        await api(
+                          h.id
+                            ? endpoint(path) + "&id=" + h.id
+                            : "source?path=" + encodeURIComponent(path),
+                        ),
+                      )
+                    }
+                  >
+                    {h.id
+                      ? "#" + h.id + " · " + date(h.created)
+                      : "Original source"}
+                  </Button>
+                ))}
+                {prior && (
+                  <>
+                    <small>{data.author} · Selected revision</small>
+                    <b>{prior.title}</b>
+                    <p>{prior.desc}</p>
+                    <p>
+                      {
+                        prior.fields.filter((v, i) => v !== data.fields[i])
+                          .length
+                      }{" "}
+                      text changes
+                    </p>
+                    <div className="result">
+                      {prior.fields.map(
+                        (v, i) =>
+                          v !== data.fields[i] && (
+                            <p key={i}>
+                              <del>{data.fields[i]}</del>
+                              <br />
+                              {v}
+                            </p>
+                          ),
+                      )}
+                      {plain(prior.html)}
+                    </div>
+                    <Button
+                      disabled={prior.source !== data.source}
+                      action={() => {
+                        update({
+                          ...prior,
+                          version: data.version,
+                          live: data.live,
+                          history: data.history,
+                        });
+                        compare(null);
+                      }}
+                    >
+                      Restore as draft
+                    </Button>
+                  </>
+                )}
+              </>
+            )}
+            {tab === "Translate" && ref && (
+              <>
+                <h2>English reference</h2>
+                <b>{ref.title}</b>
+                <p>{ref.desc}</p>
+                <div className="result">
+                  {ref.fields.map((v, i) => (
+                    <p key={i}>
+                      {i + 1}. {v}
+                    </p>
+                  ))}
+                  {plain(ref.html)}
+                  {ref.sections.map((v, i) => (
+                    <p key={i}>{v.text}</p>
+                  ))}
+                </div>
+                <Button
+                  disabled={actionsDisabled}
+                  action={() => release("approve")}
+                >
+                  Approve {languages[data.lang]}
+                </Button>
+              </>
+            )}
+          </aside>
+        </div>
+      )}
+      {ai && <Ai {...ai} status={status} close={() => ask(null)} />}
+      {modal && review && (
+        <Modal wide={modal === "Preview"} title={modal} close={() => show("")}>
+          {modal === "Preview" ? (
+            <>
+              <div className="row">
+                {[
+                  ["Desktop", "100%"],
+                  ["Tablet", "768px"],
+                  ["Mobile", "390px"],
+                ].map(([t, w]) => (
+                  <button
+                    key={w}
+                    className={width === w ? "active" : ""}
+                    onClick={() => size(w)}
+                  >
+                    {t}
+                  </button>
+                ))}
+                <small>Forms, scripts and navigation disabled</small>
+              </div>
+              <iframe
+                title="Website preview"
+                style={{ width, maxWidth: "100%", margin: "auto" }}
+                sandbox="allow-same-origin"
+                srcDoc={review.html.replace(
+                  "</head>",
+                  "<style>[data-reveal],main,body{opacity:1!important;visibility:visible!important;transform:none!important}a,button,form{pointer-events:none!important}</style></head>",
+                )}
+              />
+            </>
+          ) : (
+            <>
+              <code>
+                {status.site}
+                {data.path}
+              </code>
+              <p>
+                {languages[data.lang]} · Revision #{data.version} ·{" "}
+                {changed.join(", ") || "Original copy"}
+              </p>
+              {seo}
+              <p>
+                Only the integrated website receives this release. Saving a
+                later draft cancels the scheduled publication.
+              </p>
+              <label>
+                Optional release time ·{" "}
+                {Intl.DateTimeFormat().resolvedOptions().timeZone}
+                <input
+                  type="datetime-local"
+                  value={due}
+                  onChange={(e) => when(e.target.value)}
+                />
+              </label>
+              <Button
+                primary
+                action={() => release(due ? "schedule" : "publish")}
+              >
+                {due ? "Schedule release" : "Publish now"}
+              </Button>
+            </>
+          )}
         </Modal>
       )}
     </>

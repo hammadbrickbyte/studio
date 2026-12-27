@@ -12,8 +12,9 @@ export function notify(message, error = false) {
     new CustomEvent("toast", { detail: { message, error } }),
   );
 }
-export async function api(path, data, method = data ? "POST" : "GET") {
+export async function api(path, data, method = data ? "POST" : "GET", signal) {
   const res = await fetch("/api/" + path, {
+    signal,
     method,
     headers: data ? { "Content-Type": "application/json" } : {},
     body: data ? JSON.stringify(data) : undefined,
@@ -21,7 +22,10 @@ export async function api(path, data, method = data ? "POST" : "GET") {
   if (res.status === 401 && path !== "login")
     window.dispatchEvent(new Event("logout"));
   const out = await res.json().catch(() => ({ error: res.statusText }));
-  if (!res.ok) throw Error(out.error || res.statusText);
+  if (!res.ok)
+    throw Object.assign(Error(out.error || res.statusText), {
+      status: res.status,
+    });
   return out;
 }
 export function useData(path) {
@@ -78,31 +82,57 @@ export function Heading({ title, sub, children }) {
   );
 }
 export function Modal({ title, children, close, wide }) {
+  const ref = React.useRef(null);
   useEffect(() => {
-    const handle = (e) => {
-      if (e.key === "Escape") close();
-    };
-    window.addEventListener("keydown", handle);
-    return () => window.removeEventListener("keydown", handle);
-  }, [close]);
+    const d = ref.current;
+    d.showModal();
+    return () => d.close();
+  }, []);
   return (
-    <div className="shade">
-      <section
-        role="dialog"
-        aria-label={title}
-        aria-modal="true"
-        className={"modal " + (wide ? "wide" : "")}
-      >
-        <div className="between">
-          <h2>{title}</h2>
-          <button aria-label="Close" onClick={close}>
-            <X size={17} />
-          </button>
-        </div>
-        {children}
-      </section>
-    </div>
+    <dialog
+      ref={ref}
+      aria-label={title}
+      onCancel={(e) => {
+        e.preventDefault();
+        close();
+      }}
+      className={"modal " + (wide ? "wide" : "")}
+    >
+      <div className="between">
+        <h2>{title}</h2>
+        <button aria-label="Close" onClick={close}>
+          <X size={17} />
+        </button>
+      </div>
+      {children}
+    </dialog>
   );
+}
+export function confirmAction(message) {
+  return new Promise((resolve) => {
+    const d = document.createElement("dialog");
+    d.className = "modal";
+    d.setAttribute("aria-label", "Confirm action");
+    const p = document.createElement("p");
+    p.textContent = message;
+    d.append(p);
+    const row = document.createElement("div");
+    row.className = "row";
+    for (const label of ["Cancel", "Confirm"]) {
+      const b = document.createElement("button");
+      b.textContent = label;
+      b.onclick = () => d.close(label);
+      if (label === "Confirm") b.className = "primary";
+      row.append(b);
+    }
+    d.append(row);
+    document.body.append(d);
+    d.onclose = () => {
+      resolve(d.returnValue === "Confirm");
+      d.remove();
+    };
+    d.showModal();
+  });
 }
 export const date = (t) =>
   new Date(t).toLocaleString("en-GB", {
@@ -130,21 +160,37 @@ export function Table({ items, limit = 12 }) {
   return (
     <>
       {items.slice(current * limit, (current + 1) * limit).map((p) => (
-        <a key={p.path} href={pageUrl(p.path)} className="pageRow">
-          <span className="file">
-            <FileText size={18} />
-          </span>
-          <div className="grow">
-            <b>{p.title}</b>
-            <small>{p.path}</small>
-          </div>
-          <span className="language">{languages[p.lang]}</span>
+        <div key={p.path} className="pageRow routeRow">
+          <a className="grow row routeLink" href={pageUrl(p.path)}>
+            <span className="file">
+              <FileText size={18} />
+            </span>
+            <div className="grow">
+              <b>{p.title}</b>
+              <small>
+                <code>{p.path}</code>
+              </small>
+            </div>
+          </a>
+          <small className="meta">
+            {languages[p.lang]} · {p.type}
+            <br />
+            {p.updated
+              ? p.editor + " · " + date(p.updated)
+              : "Source " + p.revision?.slice(0, 7)}
+          </small>
           <span className={"pill " + p.status}>
             {p.status === "Synced" ? <Check size={13} /> : null}
             {p.status}
           </span>
-          <ArrowUpRight size={16} />
-        </a>
+          <a
+            className="bare"
+            title={"Preview " + p.path}
+            href={pageUrl(p.path) + "&preview=1"}
+          >
+            <ArrowUpRight size={16} />
+          </a>
+        </div>
       ))}
       {!items.length && <Empty>No matching pages</Empty>}
       {items.length > limit && (

@@ -14,7 +14,8 @@
     "prebuild": "node server/sync.js --ensure",
     "pretest": "node server/sync.js --ensure",
     "prestart": "node server/sync.js --check",
-    "check": "prettier --check server src test"
+    "check": "prettier --check server src test",
+    "test:browser": "node scripts/browser.mjs"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^6.0.1",
